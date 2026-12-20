@@ -26,3 +26,6 @@ Three-dots menu > Settings: light or dark theme, and rounding (behavior: standar
 
 ## Views
 Three-dots menu > Views: **Timer** (cards) or **Week** (a column per day, a row per charge code, day totals in the first row, code totals in the last column, and *Export to CSV*). The first day of the work week is set in Settings (default Monday).
+
+## App icon
+The icon is in `chargetimer/assets/`. The running window uses it automatically. To get it in your launcher or taskbar shortcuts: Windows, right-click `install-windows.ps1` > Run with PowerShell (creates Desktop and Start menu shortcuts); Linux, run `./install-linux.sh`.

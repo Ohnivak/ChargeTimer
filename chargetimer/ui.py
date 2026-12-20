@@ -13,6 +13,12 @@ from datetime import date as _date
 from .db import ChargeTimer, ValidationError, fmt, parse, UNALLOCATED, SETTING_CHOICES, round_hours, format_hours
 
 
+def app_icon():
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets"); ic = QIcon()
+    for n in (16, 32, 48, 64, 128, 256): ic.addFile(os.path.join(d, f"chargetimer-{n}.png"))
+    return ic
+
+
 def default_db_path():
     if sys.platform.startswith("win"):
         base = os.environ.get("APPDATA") or os.path.expanduser("~")
@@ -586,7 +592,13 @@ class MainWindow(QMainWindow):
 
 def main(argv=None):
     path = os.environ.get("CHARGETIMER_DB") or default_db_path()
+    if sys.platform.startswith("win"):  # own taskbar identity/icon instead of python's
+        try:
+            import ctypes; ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ChargeTimer.App")
+        except Exception: pass
     app = QApplication(argv or sys.argv); app.setApplicationName("ChargeTimer")
+    app.setDesktopFileName("chargetimer")  # Linux: matches chargetimer.desktop so the taskbar shows the icon
+    app.setWindowIcon(app_icon())
     ct = ChargeTimer(path); apply_theme(app, ct.get_settings()["theme"])
     w = MainWindow(ct); w.show()
     return app.exec()
