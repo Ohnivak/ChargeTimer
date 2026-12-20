@@ -23,3 +23,6 @@ Tests: `pip install jsonschema && python -m unittest discover -s tests`
 
 ## Settings
 Three-dots menu > Settings: light or dark theme, and rounding (behavior: standard, ceiling, floor; to nearest: whole number, 0.5, 0.25, 0.1 hour; default is no rounding). Rounded hours appear next to the exact times, applied per task per day.
+
+## Views
+Three-dots menu > Views: **Timer** (cards) or **Week** (a column per day, a row per charge code, day totals in the first row, code totals in the last column, and *Export to CSV*). The first day of the work week is set in Settings (default Monday).

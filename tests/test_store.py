@@ -151,10 +151,38 @@ class T3(unittest.TestCase):
 
     def test_settings(self):
         ct = ChargeTimer(":memory:")
-        self.assertEqual(ct.get_settings(), {"theme": "light", "rounding_mode": "standard", "rounding_increment": "0"})
+        self.assertEqual(ct.get_settings(), {"theme": "light", "rounding_mode": "standard", "rounding_increment": "0", "week_start": "monday"})
         ct.set_setting("theme", "dark"); ct.set_setting("rounding_mode", "ceiling"); ct.set_setting("rounding_increment", "0.25")
         self.assertEqual(ct.rounded_hours(60), 0.25); self.assertEqual(ct.get_settings()["theme"], "dark")
         for bad in (("theme", "blue"), ("rounding_increment", "0.3"), ("nope", "x")):
             with self.assertRaises(ValidationError): ct.set_setting(*bad)
+
+
+class T4(unittest.TestCase):
+    def test_week_report_and_csv(self):
+        from datetime import date
+        ct = ChargeTimer(":memory:", Clock())
+        a = ct.add_charge_object("Atlas", "123", client_id=ct.add_client("Acme")["client_id"]); b = ct.add_charge_object("Borealis")
+        ta = ct.add_task(a["id"], "Emails")
+        d = datetime(2026, 12, 21, 12, 0).astimezone(); u = lambda x: x.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # Monday noon local
+        ct.add_entry(a["id"], ta["id"], u(d), u(d + timedelta(minutes=47)))
+        ct.add_entry(b["id"], b["tasks"][0]["id"], u(d + timedelta(days=2)), u(d + timedelta(days=2, hours=1)))
+        ct.add_entry(a["id"], ta["id"], u(d + timedelta(days=7)), u(d + timedelta(days=7, hours=5)))  # next week: excluded
+        self.assertEqual(ct.week_start_date(date(2026, 12, 23)), date(2026, 12, 21))
+        r = ct.week_report(date(2026, 12, 23))
+        self.assertEqual(r["days"][0], "2026-12-21"); self.assertEqual(len(r["days"]), 7)
+        self.assertEqual([x["name"] for x in r["rows"]], ["Atlas", "Borealis"])  # sorted by client name (Acme, Prime), then name
+        by = {x["name"]: x for x in r["rows"]}
+        self.assertEqual(by["Atlas"]["seconds"][0], 47 * 60); self.assertEqual(by["Borealis"]["seconds"][2], 3600)
+        self.assertEqual(r["day_seconds"][0], 47 * 60); self.assertEqual(r["total_seconds"], 47 * 60 + 3600)
+        ct.set_setting("week_start", "sunday")
+        self.assertEqual(ct.week_report(date(2026, 12, 23))["days"][0], "2026-12-20")
+        ct.set_setting("week_start", "monday"); ct.set_setting("rounding_increment", "0.25"); ct.set_setting("rounding_mode", "ceiling")
+        r = ct.week_report(date(2026, 12, 23)); self.assertTrue(r["rounded"])
+        self.assertEqual(r["day_hours"][0], 1.0); self.assertEqual(r["total_hours"], 2.0)
+        rows = ct.week_csv(r).strip().split("\r\n")
+        self.assertEqual(rows[0], "Charge object,Client,Charge code,2026-12-21,2026-12-22,2026-12-23,2026-12-24,2026-12-25,2026-12-26,2026-12-27,Total (hours)")
+        self.assertEqual(rows[1], "Day total,,,1.00,0.00,1.00,0.00,0.00,0.00,0.00,2.00")
+        self.assertIn("Atlas,Acme,123,1.00,0.00,0.00,0.00,0.00,0.00,0.00,1.00", rows)
 
 if __name__ == "__main__": unittest.main()

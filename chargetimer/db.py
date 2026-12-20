@@ -74,8 +74,10 @@ SETTING_CHOICES = {
     "rounding_mode": ("standard", "ceiling", "floor"),
     # increment in hours: "0" = no rounding (exact)  [ASSUMPTION: default is off]
     "rounding_increment": ("0", "1", "0.5", "0.25", "0.1"),
+    "week_start": ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"),
 }
-SETTING_DEFAULTS = {"theme": "light", "rounding_mode": "standard", "rounding_increment": "0"}
+WEEKDAYS = SETTING_CHOICES["week_start"]  # index == datetime.weekday()
+SETTING_DEFAULTS = {"theme": "light", "rounding_mode": "standard", "rounding_increment": "0", "week_start": "monday"}  # [ASSUMPTION] Monday
 
 
 def round_hours(seconds, mode="standard", increment="0"):
@@ -411,6 +413,52 @@ class ChargeTimer:
         """day 'YYYY-MM-DD'. [ASSUMPTION] UTC days until the UI knows the user's time zone."""
         d = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc)
         return self.totals(d, d + timedelta(days=1))
+
+    # ---- week view
+    def week_start_date(self, any_day):
+        """First day of the work week containing any_day (a date), per the week_start setting."""
+        start = WEEKDAYS.index(self.get_settings()["week_start"])
+        return any_day - timedelta(days=(any_day.weekday() - start) % 7)
+
+    def week_report(self, any_day):
+        """Totals for the 7 local days of the work week containing any_day (a datetime.date).
+
+        Rounding (settings) is applied per task per day; cells, the day-total row and the row totals add the rounded
+        tasks, so every number in the table agrees with its row and column. Rows = charge objects that have time that
+        week or are pinned on the board."""
+        s_ = self.get_settings(); first = self.week_start_date(any_day)
+        days = [first + timedelta(days=i) for i in range(7)]
+        per_day = []  # [{(co_id, task_id): seconds}]
+        for d in days:
+            a = datetime(d.year, d.month, d.day).astimezone()          # local midnight (DST-safe)
+            n = d + timedelta(days=1); b = datetime(n.year, n.month, n.day).astimezone()
+            per_day.append(self.totals(a.astimezone(timezone.utc), b.astimezone(timezone.utc)))
+        co_ids = {co for day in per_day for (co, _) in day} | {c["id"] for c in self.board()}
+        rows = []
+        for co_id in co_ids:
+            co = self.get_charge_object(co_id, False)
+            secs = [sum(v for (c, _), v in day.items() if c == co_id) for day in per_day]
+            hrs = [sum(round_hours(v, s_["rounding_mode"], s_["rounding_increment"]) for (c, _), v in day.items() if c == co_id) for day in per_day]
+            rows.append({"charge_object_id": co_id, "name": co["name"], "client_name": co["client_name"], "code": co.get("code", ""),
+                         "seconds": secs, "hours": hrs, "total_seconds": sum(secs), "total_hours": sum(hrs)})
+        rows.sort(key=lambda r: (r["client_name"].lower(), r["name"].lower()))
+        day_s = [sum(r["seconds"][i] for r in rows) for i in range(7)]
+        day_h = [sum(r["hours"][i] for r in rows) for i in range(7)]
+        return {"days": [d.isoformat() for d in days], "rows": rows, "day_seconds": day_s, "day_hours": day_h,
+                "total_seconds": sum(day_s), "total_hours": sum(day_h), "rounded": s_["rounding_increment"] != "0",
+                "rounding": f'{s_["rounding_mode"]} to {s_["rounding_increment"]} h' if s_["rounding_increment"] != "0" else "none"}
+
+    @staticmethod
+    def week_csv(rep):
+        """CSV text of a week_report. Values are decimal hours (rounded per settings, exact to 4 places when rounding is off).
+        First data row is the day totals; last column is the code total."""
+        import csv, io
+        out = io.StringIO(); w = csv.writer(out, lineterminator="\r\n"); f = lambda h: f"{h:.4f}".rstrip("0").rstrip(".") if not rep["rounded"] else f"{h:.2f}"
+        w.writerow(["Charge object", "Client", "Charge code", *rep["days"], "Total (hours)"])
+        w.writerow(["Day total", "", "", *[f(h) for h in rep["day_hours"]], f(rep["total_hours"])])
+        for r in rep["rows"]:
+            w.writerow([r["name"], r["client_name"], r["code"], *[f(h) for h in r["hours"]], f(r["total_hours"])])
+        return out.getvalue()
 
     # ---- JSON import/export (charge_objects.schema.json v3 shape)
     def export_charge_objects(self):

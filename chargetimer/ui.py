@@ -6,9 +6,10 @@ from PySide6.QtGui import QAction, QFont, QShortcut, QKeySequence
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QListWidget, QListWidgetItem, QGridLayout, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QDialog,
     QFormLayout, QLineEdit, QCheckBox, QDialogButtonBox, QComboBox, QDateTimeEdit, QDateEdit, QMenu, QMessageBox,
-    QAbstractItemView, QFrame, QToolButton, QScrollArea, QFileDialog, QSizePolicy)
+    QAbstractItemView, QFrame, QToolButton, QScrollArea, QFileDialog, QSizePolicy, QStackedWidget)
 from PySide6.QtGui import QFontMetrics, QPixmap, QPainter, QColor, QIcon
 import json
+from datetime import date as _date
 from .db import ChargeTimer, ValidationError, fmt, parse, UNALLOCATED, SETTING_CHOICES, round_hours
 
 
@@ -133,6 +134,8 @@ class SettingsDialog(QDialog):
         box = QFrame(); box.setFrameShape(QFrame.StyledPanel); f = QFormLayout(box)
         self.theme = QComboBox(); self.theme.addItem("Light", "light"); self.theme.addItem("Dark", "dark")
         self.theme.setCurrentIndex(self.theme.findData(cur["theme"])); f.addRow("Color theme", self.theme)
+        self.week = QComboBox(); [self.week.addItem(k.capitalize(), k) for k in SETTING_CHOICES["week_start"]]
+        self.week.setCurrentIndex(self.week.findData(cur["week_start"])); f.addRow("Work week begins on", self.week)
         v.addWidget(QLabel("<b>Appearance</b>")); v.addWidget(box)
         box2 = QFrame(); box2.setFrameShape(QFrame.StyledPanel); f2 = QFormLayout(box2)
         self.mode = QComboBox(); [self.mode.addItem(MODE_LABELS[k], k) for k in SETTING_CHOICES["rounding_mode"]]
@@ -146,7 +149,7 @@ class SettingsDialog(QDialog):
 
     def save(self):
         self.ct.set_setting("theme", self.theme.currentData()); self.ct.set_setting("rounding_mode", self.mode.currentData())
-        self.ct.set_setting("rounding_increment", self.inc.currentData())
+        self.ct.set_setting("rounding_increment", self.inc.currentData()); self.ct.set_setting("week_start", self.week.currentData())
 
 
 def today_str():
@@ -407,6 +410,59 @@ class Card(QFrame):
                     ft = self.table.item(i, c).font(); ft.setBold(bold); self.table.item(i, c).setFont(ft)
 
 
+class WeekView(QWidget):
+    """Week view: a column per day, a row per charge object, day totals in the first row, code totals in the last column."""
+    def __init__(self, win):
+        super().__init__(); self.win = win; self.ct = win.ct; self.anchor = _date.today(); v = QVBoxLayout(self)
+        nav = QHBoxLayout(); v.addLayout(nav)
+        for txt, fn in (("◀", lambda: self.shift(-7)), ("This week", self.this_week), ("▶", lambda: self.shift(7))):
+            b = QPushButton(txt); b.clicked.connect(fn); nav.addWidget(b)
+        self.range = QLabel(""); f = self.range.font(); f.setBold(True); f.setPointSize(13); self.range.setFont(f)
+        nav.addSpacing(12); nav.addWidget(self.range); nav.addStretch(1)
+        self.note = QLabel(""); nav.addWidget(self.note)
+        ex = QPushButton("Export to CSV"); ex.clicked.connect(self.export); nav.addWidget(ex)
+        self.t = QTableWidget(0, 9); self.t.setEditTriggers(QAbstractItemView.NoEditTriggers); self.t.setSelectionMode(QAbstractItemView.NoSelection)
+        self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); self.t.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.t.horizontalHeader().setSectionResizeMode(8, QHeaderView.ResizeToContents); self.t.verticalHeader().hide(); v.addWidget(self.t, 1)
+
+    def shift(self, days): self.anchor += timedelta(days=days); self.refresh()
+    def this_week(self): self.anchor = _date.today(); self.refresh()
+
+    def cell(self, sec, hrs, rounded):
+        return hms(sec) + (f"\n≈ {hrs:.2f} h" if rounded else "")
+
+    def refresh(self):
+        r = self.ct.week_report(self.anchor); self.rep = r; days = [_date.fromisoformat(d) for d in r["days"]]
+        self.range.setText(f'{days[0].strftime("%b %d")} – {days[6].strftime("%b %d, %Y")}')
+        self.note.setText("" if not r["rounded"] else "Rounding: " + r["rounding"])
+        self.t.setRowCount(1 + len(r["rows"]))
+        self.t.setHorizontalHeaderLabels(["Charge code", *[d.strftime("%a %m/%d") for d in days], "Total"])
+        bold = QFont(); bold.setBold(True)
+        def put(row, col, txt, b=False, right=True, tip=None):
+            it = QTableWidgetItem(txt); it.setTextAlignment((Qt.AlignRight if right else Qt.AlignLeft) | Qt.AlignVCenter)
+            if b: it.setFont(bold)
+            if tip: it.setToolTip(tip)
+            self.t.setItem(row, col, it)
+        put(0, 0, "Day total", True, False)
+        for i in range(7): put(0, 1 + i, self.cell(r["day_seconds"][i], r["day_hours"][i], r["rounded"]), True)
+        put(0, 8, self.cell(r["total_seconds"], r["total_hours"], r["rounded"]), True)
+        for i, row in enumerate(r["rows"], 1):
+            sub = " · ".join(x for x in (row["client_name"], row["code"]) if x)
+            put(i, 0, row["name"] + (f"\n{sub}" if sub else ""), False, False)
+            for d in range(7): put(i, 1 + d, self.cell(row["seconds"][d], row["hours"][d], r["rounded"]) if row["seconds"][d] else "–")
+            put(i, 8, self.cell(row["total_seconds"], row["total_hours"], r["rounded"]), True)
+        self.t.resizeRowsToContents()
+
+    def export(self):
+        self.refresh(); start = self.rep["days"][0]
+        path, _ = QFileDialog.getSaveFileName(self, "Export week to CSV", f"chargetimer-week-{start}.csv", "CSV (*.csv)")
+        if not path: return
+        try:
+            with open(path, "w", encoding="utf-8-sig", newline="") as fh: fh.write(self.ct.week_csv(self.rep))
+        except OSError as e: return QMessageBox.warning(self, "ChargeTimer", f"Could not save: {e}")
+        QMessageBox.information(self, "ChargeTimer", f"Saved {path}")
+
+
 class MainWindow(QMainWindow):
     def __init__(self, ct):
         super().__init__(); self.ct = ct; self.cards = []; self.setWindowTitle("ChargeTimer"); self.resize(900, 720)
@@ -414,24 +470,30 @@ class MainWindow(QMainWindow):
         top = QHBoxLayout(); v.addLayout(top)
         self.menu_btn = QToolButton(); self.menu_btn.setIcon(dots_icon()); self.menu_btn.setIconSize(self.menu_btn.iconSize() * 1.6); self.menu_btn.setStyleSheet("QToolButton::menu-indicator{image:none}")
         self.menu_btn.setPopupMode(QToolButton.InstantPopup); self.menu_btn.setToolTip("Menu")
-        m = QMenu(self); m.addAction("Manage charge objects…", self.manage); m.addAction("Manage client objects…", self.manage_clients); m.addAction("Manual mode…", self.manual); m.addSeparator(); m.addAction("Settings…", self.settings_dialog); self.menu_btn.setMenu(m)
+        m = QMenu(self); m.addAction("Manage charge objects…", self.manage); m.addAction("Manage client objects…", self.manage_clients); m.addAction("Manual mode…", self.manual)
+        views = m.addMenu("Views")  # submenu opens on hover
+        self.view_actions = {}
+        for key, label in (("timer", "Timer"), ("week", "Week")):
+            a = views.addAction(label); a.setCheckable(True); a.triggered.connect(lambda _=False, k=key: self.set_view(k)); self.view_actions[key] = a
+        m.addSeparator(); m.addAction("Settings…", self.settings_dialog); self.menu_btn.setMenu(m)
         self.day = QLabel("0:00:00"); self.day.setAlignment(Qt.AlignCenter); self.day.setFont(QFont("monospace", 30, QFont.Bold))
         self.day.setToolTip("Total time today")
-        plus = QToolButton(); plus.setText("＋"); plus.setToolTip("Quick Add"); plus.clicked.connect(self.quick_add)
+        plus = self.plus_btn = QToolButton(); plus.setText("＋"); plus.setToolTip("Quick Add"); plus.clicked.connect(self.quick_add)
         pf = plus.font(); pf.setPointSize(20); plus.setFont(pf)
         self.day_r = QLabel(""); self.day_r.setAlignment(Qt.AlignCenter)
         mid = QVBoxLayout(); mid.setSpacing(0); mid.addWidget(self.day); mid.addWidget(self.day_r)
         top.addWidget(self.menu_btn); top.addLayout(mid, 1); top.addWidget(plus)
-        self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); v.addWidget(self.scroll, 1)
+        self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True)
+        self.week = WeekView(self); self.stack = QStackedWidget(); self.stack.addWidget(self.scroll); self.stack.addWidget(self.week); v.addWidget(self.stack, 1)
         self.holder = QWidget(); self.grid = QGridLayout(self.holder); self.grid.setAlignment(Qt.AlignTop); self.scroll.setWidget(self.holder)
         self.empty = QLabel("No cards yet. Press ＋ (top right) to add a charge object."); self.empty.setAlignment(Qt.AlignCenter)
-        bot = QHBoxLayout(); v.addLayout(bot)
+        self.bot_w = QWidget(); bot = QHBoxLayout(self.bot_w); bot.setContentsMargins(0, 0, 0, 0); v.addWidget(self.bot_w)
         self.stop_btn = QPushButton("■  Stop"); self.stop_btn.setMinimumSize(120, 48)
         self.stop_btn.setStyleSheet("QPushButton{background:#d33;color:white;font-weight:bold;border-radius:6px}QPushButton:disabled{background:#c9a0a0}")
         self.stop_btn.clicked.connect(self.stop); bot.addWidget(self.stop_btn); bot.addStretch(1)
         QShortcut(QKeySequence("Escape"), self, activated=self.stop)
         self.timer = QTimer(self); self.timer.timeout.connect(self.tick); self.timer.start(1000)
-        self.rebuild()
+        self.view = "timer"; self.rebuild(); self.set_view("timer")
 
     def error(self, e): QMessageBox.warning(self, "ChargeTimer", str(e))
 
@@ -442,6 +504,15 @@ class MainWindow(QMainWindow):
         for i, c in enumerate(self.cards): self.grid.addWidget(c, i // 2, i % 2, Qt.AlignTop)
         self.grid.setColumnStretch(0, 1); self.grid.setColumnStretch(1, 1); self.grid.setRowStretch(len(self.cards) // 2 + 1, 1)
         if not self.cards: self.grid.addWidget(self.empty, 0, 0, 1, 2); self.empty.show()
+        if self.view == "week": self.week.refresh()
+        self.tick()
+
+    def set_view(self, name):
+        self.view = name; self.view_actions["timer"].setChecked(name == "timer"); self.view_actions["week"].setChecked(name == "week")
+        timer_view = name == "timer"
+        for w in (self.day, self.plus_btn, self.bot_w): w.setVisible(timer_view)  # day_r follows rounding in tick()
+        self.stack.setCurrentIndex(0 if timer_view else 1)
+        if not timer_view: self.week.refresh()
         self.tick()
 
     def tick(self):
@@ -454,7 +525,8 @@ class MainWindow(QMainWindow):
             rounded = sum(rh(per_task.get(t["id"], 0)) for t in c.co["tasks"]) if rounding else None
             c.update_times(per_task, run["task_id"] if run and run["charge_object_id"] == c.co["id"] else None, rounded)
         self.day.setText(hms(sum(tot.values()))); self.stop_btn.setEnabled(bool(run))
-        self.day_r.setText(f"≈ {sum(rh(sec) for sec in per_task.values()):.2f} h rounded" if rounding else ""); self.day_r.setVisible(rounding)
+        self.day_r.setText(f"≈ {sum(rh(sec) for sec in per_task.values()):.2f} h rounded" if rounding else ""); self.day_r.setVisible(rounding and self.view == "timer")
+        if self.view == "week" and self.ct.running(): self.week.refresh()
         self.setWindowTitle("ChargeTimer" + (" ● running" if run else ""))
 
     # ---- actions
