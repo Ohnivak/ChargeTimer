@@ -17,9 +17,17 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref_name }}
+      # This repository uses the SHA-256 git object format, which actions/checkout cannot clone, so fetch by hand.
+      - name: Check out (SHA-256 repository)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.extraheader=$AUTH" fetch --no-tags --depth=1 origin "${{ github.sha }}"
+          git checkout --force FETCH_HEAD
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
