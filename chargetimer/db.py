@@ -13,6 +13,7 @@ UNALLOCATED = "0000"
 SCHEMA = """
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS clients (
   client_id TEXT PRIMARY KEY CHECK (length(client_id) = 4 AND client_id NOT GLOB '*[^0-9]*'),
   name TEXT NOT NULL CHECK (length(name) > 0),
@@ -65,6 +66,32 @@ TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 class ValidationError(ValueError):
     pass
+
+
+# ---- settings & rounding
+SETTING_CHOICES = {
+    "theme": ("light", "dark"),
+    "rounding_mode": ("standard", "ceiling", "floor"),
+    # increment in hours: "0" = no rounding (exact)  [ASSUMPTION: default is off]
+    "rounding_increment": ("0", "1", "0.5", "0.25", "0.1"),
+}
+SETTING_DEFAULTS = {"theme": "light", "rounding_mode": "standard", "rounding_increment": "0"}
+
+
+def round_hours(seconds, mode="standard", increment="0"):
+    """Seconds -> hours rounded to `increment` hours. Exact arithmetic (no float drift).
+    standard = nearest, halves round up; ceiling = always up; floor = always down.
+    increment '0' means no rounding: returns the exact fraction of an hour as a float."""
+    from fractions import Fraction
+    import math
+    hours = Fraction(int(seconds), 3600)
+    inc = Fraction(str(increment))
+    if inc == 0:
+        return float(hours)
+    units = hours / inc
+    n = {"floor": math.floor(units), "ceiling": math.ceil(units),
+         "standard": math.floor(units + Fraction(1, 2))}[mode]
+    return float(n * inc)
 
 
 def _now():
@@ -171,6 +198,21 @@ class ChargeTimer:
             out.append(co)
         out.sort(key=lambda c: (not c.get("favorite", False), c["name"].lower()))
         return out
+
+    # ---- settings
+    def get_settings(self):
+        out = dict(SETTING_DEFAULTS)
+        for r in self.db.execute("SELECT key, value FROM settings"):
+            if r["key"] in SETTING_CHOICES and r["value"] in SETTING_CHOICES[r["key"]]: out[r["key"]] = r["value"]
+        return out
+
+    def set_setting(self, key, value):
+        if key not in SETTING_CHOICES or str(value) not in SETTING_CHOICES[key]:
+            raise ValidationError(f"invalid setting {key}={value!r}")
+        self._run("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
+
+    def rounded_hours(self, seconds):
+        s_ = self.get_settings(); return round_hours(seconds, s_["rounding_mode"], s_["rounding_increment"])
 
     # ---- clients (client_id '0000' = Prime, the user's own employer; others numbered 0001, 0002, ...)
     def get_client(self, client_id):

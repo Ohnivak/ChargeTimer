@@ -2,7 +2,7 @@ import sys, os, tempfile, unittest
 from datetime import datetime, timezone, timedelta
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import jsonschema  # noqa (dev-only, for schema roundtrip test)
-from chargetimer import ChargeTimer, ValidationError
+from chargetimer import ChargeTimer, ValidationError, round_hours
 
 class Clock:
     def __init__(self): self.t = datetime(2026, 12, 20, 9, 0, 0, tzinfo=timezone.utc)
@@ -133,5 +133,28 @@ class T2(unittest.TestCase):
         doc = {"schema_version": 4, "charge_objects": [{"id": "q", "name": "Q", "client": "Initech", "active": True,
                "tasks": [{"id": "t", "task_code": "0000", "name": "Unallocated", "active": True}]}]}
         ct2.import_charge_objects(doc); self.assertEqual(ct2.get_charge_object("q", False)["client_name"], "Initech")
+
+class T3(unittest.TestCase):
+    def test_rounding(self):
+        m = 60
+        cases = [  # seconds, mode, increment, expected hours
+            (25 * m, "standard", "0.5", 0.5), (15 * m, "standard", "0.5", 0.5), (14 * m + 59, "standard", "0.5", 0.0),
+            (25 * m, "ceiling", "0.5", 0.5), (31 * m, "ceiling", "0.5", 1.0), (59 * m, "floor", "0.5", 0.5),
+            (7 * m, "standard", "0.1", 0.1), (3 * m, "standard", "0.1", 0.1),  # 3 min = exactly half of 6 -> up
+            (2 * m + 59, "standard", "0.1", 0.0), (1, "ceiling", "0.1", 0.1), (6 * m, "floor", "0.1", 0.1),
+            (8 * m, "standard", "0.25", 0.25), (7 * m + 30, "standard", "0.25", 0.25), (7 * m + 29, "standard", "0.25", 0.0),
+            (90 * m, "standard", "1", 2.0), (89 * m, "standard", "1", 1.0), (61 * m, "ceiling", "1", 2.0), (119 * m, "floor", "1", 1.0),
+            (0, "ceiling", "0.25", 0.0), (5400, "standard", "0", 1.5),
+        ]
+        for sec, mode, inc, want in cases:
+            self.assertEqual(round_hours(sec, mode, inc), want, (sec, mode, inc))
+
+    def test_settings(self):
+        ct = ChargeTimer(":memory:")
+        self.assertEqual(ct.get_settings(), {"theme": "light", "rounding_mode": "standard", "rounding_increment": "0"})
+        ct.set_setting("theme", "dark"); ct.set_setting("rounding_mode", "ceiling"); ct.set_setting("rounding_increment", "0.25")
+        self.assertEqual(ct.rounded_hours(60), 0.25); self.assertEqual(ct.get_settings()["theme"], "dark")
+        for bad in (("theme", "blue"), ("rounding_increment", "0.3"), ("nope", "x")):
+            with self.assertRaises(ValidationError): ct.set_setting(*bad)
 
 if __name__ == "__main__": unittest.main()

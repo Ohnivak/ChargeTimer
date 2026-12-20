@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QAbstractItemView, QFrame, QToolButton, QScrollArea, QFileDialog, QSizePolicy)
 from PySide6.QtGui import QFontMetrics, QPixmap, QPainter, QColor, QIcon
 import json
-from .db import ChargeTimer, ValidationError, fmt, parse, UNALLOCATED
+from .db import ChargeTimer, ValidationError, fmt, parse, UNALLOCATED, SETTING_CHOICES, round_hours
 
 
 def default_db_path():
@@ -96,9 +96,54 @@ class EntryDialog(QDialog):
 def dots_icon():
     """Three vertical dots (kebab menu)."""
     pm = QPixmap(28, 28); pm.fill(Qt.transparent); p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
-    p.setBrush(QColor("#444")); p.setPen(Qt.NoPen)
+    p.setBrush(QApplication.palette().buttonText().color()); p.setPen(Qt.NoPen)  # follows light/dark theme
     for i in range(3): p.drawEllipse(11, 4 + i * 8, 6, 6)
     p.end(); return QIcon(pm)
+
+
+def apply_theme(app, name):
+    """Fusion style + light or dark palette so both look identical on Windows and Linux."""
+    app.setStyle("Fusion")
+    if name != "dark":
+        app.setPalette(app.style().standardPalette()); return
+    from PySide6.QtGui import QPalette
+    p = QPalette(); c = QColor
+    for role, col in ((QPalette.Window, "#262a30"), (QPalette.WindowText, "#e8eaed"), (QPalette.Base, "#1b1e23"),
+                      (QPalette.AlternateBase, "#262a30"), (QPalette.Text, "#e8eaed"), (QPalette.Button, "#333840"),
+                      (QPalette.ButtonText, "#e8eaed"), (QPalette.ToolTipBase, "#333840"), (QPalette.ToolTipText, "#e8eaed"),
+                      (QPalette.Highlight, "#3b82c4"), (QPalette.HighlightedText, "#ffffff"), (QPalette.PlaceholderText, "#8b929c"),
+                      (QPalette.Link, "#6cb0f0")):
+        p.setColor(role, c(col))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        p.setColor(QPalette.Disabled, role, c("#7a818b"))
+    app.setPalette(p)
+
+
+MODE_LABELS = {"standard": "Standard rounding (nearest)", "ceiling": "Ceiling (always up)", "floor": "Floor (always down)"}
+INC_LABELS = {"0": "No rounding (exact)", "1": "Whole number", "0.5": "0.5 hour", "0.25": "0.25 hour", "0.1": "0.1 hour"}
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, parent, ct):
+        super().__init__(parent); self.ct = ct; self.setWindowTitle("Settings"); v = QVBoxLayout(self)
+        cur = ct.get_settings()
+        box = QFrame(); box.setFrameShape(QFrame.StyledPanel); f = QFormLayout(box)
+        self.theme = QComboBox(); self.theme.addItem("Light", "light"); self.theme.addItem("Dark", "dark")
+        self.theme.setCurrentIndex(self.theme.findData(cur["theme"])); f.addRow("Color theme", self.theme)
+        v.addWidget(QLabel("<b>Appearance</b>")); v.addWidget(box)
+        box2 = QFrame(); box2.setFrameShape(QFrame.StyledPanel); f2 = QFormLayout(box2)
+        self.mode = QComboBox(); [self.mode.addItem(MODE_LABELS[k], k) for k in SETTING_CHOICES["rounding_mode"]]
+        self.mode.setCurrentIndex(self.mode.findData(cur["rounding_mode"])); f2.addRow("Rounding behavior", self.mode)
+        self.inc = QComboBox(); [self.inc.addItem(INC_LABELS[k], k) for k in SETTING_CHOICES["rounding_increment"]]
+        self.inc.setCurrentIndex(self.inc.findData(cur["rounding_increment"])); f2.addRow("Rounding to nearest", self.inc)
+        hint = QLabel("Rounded hours are shown next to the exact times, per task per day."); hint.setWordWrap(True); f2.addRow(hint)
+        v.addWidget(QLabel("<b>Rounding</b>")); v.addWidget(box2)
+        later = QLabel("Timer appearance and views: coming later."); later.setEnabled(False); v.addWidget(later)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(self.accept); bb.rejected.connect(self.reject); v.addWidget(bb)
+
+    def save(self):
+        self.ct.set_setting("theme", self.theme.currentData()); self.ct.set_setting("rounding_mode", self.mode.currentData())
+        self.ct.set_setting("rounding_increment", self.inc.currentData())
 
 
 def today_str():
@@ -342,11 +387,11 @@ class Card(QFrame):
         if r < 0: return
         m = QMenu(self); m.addAction("Edit task…", lambda: self.win.edit_task(self.co["id"], self.tasks[r]["id"])); m.exec(self.table.viewport().mapToGlobal(pos))
 
-    def update_times(self, per_task, running_task):
+    def update_times(self, per_task, running_task, rounded=None):
         total = sum(per_task.get(t["id"], 0) for t in self.co["tasks"])
         sub = " · ".join(x for x in (self.co.get("client_name"), self.co.get("code")) if x)
         on = running_task is not None
-        self.head.setText(f'{self.co["name"]}' + (f"   {sub}" if sub else "") + f"\n{hms(total)}" + ("   ● running" if on else ""))
+        self.head.setText(f'{self.co["name"]}' + (f"   {sub}" if sub else "") + f"\n{hms(total)}" + (f"   ≈ {rounded:.2f} h" if rounded is not None else "") + ("   ● running" if on else ""))
         f = self.head.font(); f.setPointSize(13); f.setBold(True); self.head.setFont(f)
         self.setStyleSheet("#card{background:#165B33;border:2px solid #0f4226}" if on else "")  # Christmas green
         self.head.setStyleSheet("text-align:left;padding:6px;" + ("color:white;" if on else ""))
@@ -366,12 +411,14 @@ class MainWindow(QMainWindow):
         top = QHBoxLayout(); v.addLayout(top)
         self.menu_btn = QToolButton(); self.menu_btn.setIcon(dots_icon()); self.menu_btn.setIconSize(self.menu_btn.iconSize() * 1.6); self.menu_btn.setStyleSheet("QToolButton::menu-indicator{image:none}")
         self.menu_btn.setPopupMode(QToolButton.InstantPopup); self.menu_btn.setToolTip("Menu")
-        m = QMenu(self); m.addAction("Manage charge objects…", self.manage); m.addAction("Manage client objects…", self.manage_clients); m.addAction("Manual mode…", self.manual); self.menu_btn.setMenu(m)
+        m = QMenu(self); m.addAction("Manage charge objects…", self.manage); m.addAction("Manage client objects…", self.manage_clients); m.addAction("Manual mode…", self.manual); m.addSeparator(); m.addAction("Settings…", self.settings_dialog); self.menu_btn.setMenu(m)
         self.day = QLabel("0:00:00"); self.day.setAlignment(Qt.AlignCenter); self.day.setFont(QFont("monospace", 30, QFont.Bold))
         self.day.setToolTip("Total time today")
         plus = QToolButton(); plus.setText("＋"); plus.setToolTip("Quick Add"); plus.clicked.connect(self.quick_add)
         pf = plus.font(); pf.setPointSize(20); plus.setFont(pf)
-        top.addWidget(self.menu_btn); top.addWidget(self.day, 1); top.addWidget(plus)
+        self.day_r = QLabel(""); self.day_r.setAlignment(Qt.AlignCenter)
+        mid = QVBoxLayout(); mid.setSpacing(0); mid.addWidget(self.day); mid.addWidget(self.day_r)
+        top.addWidget(self.menu_btn); top.addLayout(mid, 1); top.addWidget(plus)
         self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); v.addWidget(self.scroll, 1)
         self.holder = QWidget(); self.grid = QGridLayout(self.holder); self.grid.setAlignment(Qt.AlignTop); self.scroll.setWidget(self.holder)
         self.empty = QLabel("No cards yet. Press ＋ (top right) to add a charge object."); self.empty.setAlignment(Qt.AlignCenter)
@@ -397,9 +444,14 @@ class MainWindow(QMainWindow):
     def tick(self):
         a, b = local_day_bounds(QDate.currentDate()); tot = self.ct.totals(a, b); run = self.ct.running()
         per_task = {tid: s for (_, tid), s in tot.items()}
+        st = self.ct.get_settings(); rounding = st["rounding_increment"] != "0"
+        rh = lambda sec: round_hours(sec, st["rounding_mode"], st["rounding_increment"])
+        # [ASSUMPTION] rounding is applied to each task's daily total; cards and the day total sum the rounded tasks
         for c in self.cards:
-            c.update_times(per_task, run["task_id"] if run and run["charge_object_id"] == c.co["id"] else None)
+            rounded = sum(rh(per_task.get(t["id"], 0)) for t in c.co["tasks"]) if rounding else None
+            c.update_times(per_task, run["task_id"] if run and run["charge_object_id"] == c.co["id"] else None, rounded)
         self.day.setText(hms(sum(tot.values()))); self.stop_btn.setEnabled(bool(run))
+        self.day_r.setText(f"≈ {sum(rh(sec) for sec in per_task.values()):.2f} h rounded" if rounding else ""); self.day_r.setVisible(rounding)
         self.setWindowTitle("ChargeTimer" + (" ● running" if run else ""))
 
     # ---- actions
@@ -418,6 +470,12 @@ class MainWindow(QMainWindow):
 
     def manage(self):
         d = ManageDialog(self, self.ct); d.exec(); self.rebuild()
+
+    def settings_dialog(self):
+        d = SettingsDialog(self, self.ct)
+        if d.exec():
+            d.save(); apply_theme(QApplication.instance(), self.ct.get_settings()["theme"])
+            self.menu_btn.setIcon(dots_icon()); self.rebuild()
 
     def manage_clients(self):
         ManageClientsDialog(self, self.ct).exec(); self.rebuild()
@@ -453,6 +511,6 @@ class MainWindow(QMainWindow):
 def main(argv=None):
     path = os.environ.get("CHARGETIMER_DB") or default_db_path()
     app = QApplication(argv or sys.argv); app.setApplicationName("ChargeTimer")
-    ct = ChargeTimer(path)
+    ct = ChargeTimer(path); apply_theme(app, ct.get_settings()["theme"])
     w = MainWindow(ct); w.show()
     return app.exec()

@@ -20,3 +20,6 @@ and charge_objects.schema.json), Manage client objects for clients (0000 = your 
 Keys: Esc stops the timer.
 
 Tests: `pip install jsonschema && python -m unittest discover -s tests`
+
+## Settings
+Three-dots menu > Settings: light or dark theme, and rounding (behavior: standard, ceiling, floor; to nearest: whole number, 0.5, 0.25, 0.1 hour; default is no rounding). Rounded hours appear next to the exact times, applied per task per day.
