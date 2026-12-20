@@ -80,6 +80,13 @@ WEEKDAYS = SETTING_CHOICES["week_start"]  # index == datetime.weekday()
 SETTING_DEFAULTS = {"theme": "light", "rounding_mode": "standard", "rounding_increment": "0", "week_start": "monday"}  # [ASSUMPTION] Monday
 
 
+HOUR_DECIMALS = {"0": 2, "1": 0, "0.5": 1, "0.25": 2, "0.1": 1}  # display precision that matches each rounding increment
+
+
+def format_hours(hours, increment="0"):
+    return f"{hours:.{HOUR_DECIMALS[str(increment)]}f}"
+
+
 def round_hours(seconds, mode="standard", increment="0"):
     """Seconds -> hours rounded to `increment` hours. Exact arithmetic (no float drift).
     standard = nearest, halves round up; ceiling = always up; floor = always down.
@@ -445,15 +452,15 @@ class ChargeTimer:
         day_s = [sum(r["seconds"][i] for r in rows) for i in range(7)]
         day_h = [sum(r["hours"][i] for r in rows) for i in range(7)]
         return {"days": [d.isoformat() for d in days], "rows": rows, "day_seconds": day_s, "day_hours": day_h,
-                "total_seconds": sum(day_s), "total_hours": sum(day_h), "rounded": s_["rounding_increment"] != "0",
+                "total_seconds": sum(day_s), "total_hours": sum(day_h), "rounded": s_["rounding_increment"] != "0", "increment": s_["rounding_increment"],
                 "rounding": f'{s_["rounding_mode"]} to {s_["rounding_increment"]} h' if s_["rounding_increment"] != "0" else "none"}
 
     @staticmethod
     def week_csv(rep):
-        """CSV text of a week_report. Values are decimal hours (rounded per settings, exact to 4 places when rounding is off).
+        """CSV text of a week_report. Values are decimal hours, rounded and formatted per the rounding settings.
         First data row is the day totals; last column is the code total."""
         import csv, io
-        out = io.StringIO(); w = csv.writer(out, lineterminator="\r\n"); f = lambda h: f"{h:.4f}".rstrip("0").rstrip(".") if not rep["rounded"] else f"{h:.2f}"
+        out = io.StringIO(); w = csv.writer(out, lineterminator="\r\n"); f = lambda h: format_hours(h, rep["increment"])
         w.writerow(["Charge object", "Client", "Charge code", *rep["days"], "Total (hours)"])
         w.writerow(["Day total", "", "", *[f(h) for h in rep["day_hours"]], f(rep["total_hours"])])
         for r in rep["rows"]:

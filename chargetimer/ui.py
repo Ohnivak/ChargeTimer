@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
 from PySide6.QtGui import QFontMetrics, QPixmap, QPainter, QColor, QIcon
 import json
 from datetime import date as _date
-from .db import ChargeTimer, ValidationError, fmt, parse, UNALLOCATED, SETTING_CHOICES, round_hours
+from .db import ChargeTimer, ValidationError, fmt, parse, UNALLOCATED, SETTING_CHOICES, round_hours, format_hours
 
 
 def default_db_path():
@@ -428,13 +428,13 @@ class WeekView(QWidget):
     def shift(self, days): self.anchor += timedelta(days=days); self.refresh()
     def this_week(self): self.anchor = _date.today(); self.refresh()
 
-    def cell(self, sec, hrs, rounded):
-        return hms(sec) + (f"\n≈ {hrs:.2f} h" if rounded else "")
+    def cell(self, hrs):
+        return format_hours(hrs, self.rep["increment"])  # rounded decimal hours only, per the user's settings
 
     def refresh(self):
         r = self.ct.week_report(self.anchor); self.rep = r; days = [_date.fromisoformat(d) for d in r["days"]]
         self.range.setText(f'{days[0].strftime("%b %d")} – {days[6].strftime("%b %d, %Y")}')
-        self.note.setText("" if not r["rounded"] else "Rounding: " + r["rounding"])
+        self.note.setText("Hours" + (f' · rounding: {r["rounding"]}' if r["rounded"] else ""))
         self.t.setRowCount(1 + len(r["rows"]))
         self.t.setHorizontalHeaderLabels(["Charge code", *[d.strftime("%a %m/%d") for d in days], "Total"])
         bold = QFont(); bold.setBold(True)
@@ -444,13 +444,13 @@ class WeekView(QWidget):
             if tip: it.setToolTip(tip)
             self.t.setItem(row, col, it)
         put(0, 0, "Day total", True, False)
-        for i in range(7): put(0, 1 + i, self.cell(r["day_seconds"][i], r["day_hours"][i], r["rounded"]), True)
-        put(0, 8, self.cell(r["total_seconds"], r["total_hours"], r["rounded"]), True)
+        for i in range(7): put(0, 1 + i, self.cell(r["day_hours"][i]), True)
+        put(0, 8, self.cell(r["total_hours"]), True)
         for i, row in enumerate(r["rows"], 1):
             sub = " · ".join(x for x in (row["client_name"], row["code"]) if x)
             put(i, 0, row["name"] + (f"\n{sub}" if sub else ""), False, False)
-            for d in range(7): put(i, 1 + d, self.cell(row["seconds"][d], row["hours"][d], r["rounded"]) if row["seconds"][d] else "–")
-            put(i, 8, self.cell(row["total_seconds"], row["total_hours"], r["rounded"]), True)
+            for d in range(7): put(i, 1 + d, self.cell(row["hours"][d]) if row["seconds"][d] else "–")
+            put(i, 8, self.cell(row["total_hours"]), True)
         self.t.resizeRowsToContents()
 
     def export(self):

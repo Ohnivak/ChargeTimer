@@ -175,6 +175,7 @@ class T4(unittest.TestCase):
         by = {x["name"]: x for x in r["rows"]}
         self.assertEqual(by["Atlas"]["seconds"][0], 47 * 60); self.assertEqual(by["Borealis"]["seconds"][2], 3600)
         self.assertEqual(r["day_seconds"][0], 47 * 60); self.assertEqual(r["total_seconds"], 47 * 60 + 3600)
+        self.assertIn("Day total,,,0.78,0.00,1.00", ct.week_csv(r))  # rounding off: exact hours, 2 decimals
         ct.set_setting("week_start", "sunday")
         self.assertEqual(ct.week_report(date(2026, 12, 23))["days"][0], "2026-12-20")
         ct.set_setting("week_start", "monday"); ct.set_setting("rounding_increment", "0.25"); ct.set_setting("rounding_mode", "ceiling")
