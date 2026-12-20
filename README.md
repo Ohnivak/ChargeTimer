@@ -29,3 +29,9 @@ Three-dots menu > Views: **Timer** (cards) or **Week** (a column per day, a row 
 
 ## App icon
 The icon is in `chargetimer/assets/`. The running window uses it automatically. To get it in your launcher or taskbar shortcuts: Windows, right-click `install-windows.ps1` > Run with PowerShell (creates Desktop and Start menu shortcuts); Linux, run `./install-linux.sh`.
+
+## Standalone builds (no Python needed)
+GitHub Actions builds `ChargeTimer-windows-x64.zip` and `ChargeTimer-linux-x86_64.tar.gz` on every push (Actions tab > latest run > Artifacts) and attaches them to a release when you push a tag like `v1.0.0`.
+- **Windows:** unzip, run `ChargeTimer.exe`; run `install-shortcuts.ps1` (right-click > Run with PowerShell) for Desktop/Start menu shortcuts.
+- **Linux:** `tar xzf ChargeTimer-linux-x86_64.tar.gz`, run `ChargeTimer/ChargeTimer`, or `ChargeTimer/install.sh` to add it to your app menu.
+Build locally with `pip install pyinstaller && pyinstaller --noconfirm ChargeTimer.spec`.
