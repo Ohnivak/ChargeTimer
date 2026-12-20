@@ -101,21 +101,24 @@ def dots_icon():
     p.end(); return QIcon(pm)
 
 
+LIGHT = {"Window": "#ffffff", "WindowText": "#000000", "Base": "#ffffff", "AlternateBase": "#f5f5f5", "Text": "#000000",
+         "Button": "#f0f0f0", "ButtonText": "#000000", "ToolTipBase": "#ffffff", "ToolTipText": "#000000",
+         "Highlight": "#2a78c8", "HighlightedText": "#ffffff", "PlaceholderText": "#6b6b6b", "Link": "#0b57d0", "Disabled": "#9a9a9a"}
+DARK = {"Window": "#262a30", "WindowText": "#e8eaed", "Base": "#1b1e23", "AlternateBase": "#262a30", "Text": "#e8eaed",
+        "Button": "#333840", "ButtonText": "#e8eaed", "ToolTipBase": "#333840", "ToolTipText": "#e8eaed",
+        "Highlight": "#3b82c4", "HighlightedText": "#ffffff", "PlaceholderText": "#8b929c", "Link": "#6cb0f0", "Disabled": "#7a818b"}
+
+
 def apply_theme(app, name):
-    """Fusion style + light or dark palette so both look identical on Windows and Linux."""
-    app.setStyle("Fusion")
-    if name != "dark":
-        app.setPalette(app.style().standardPalette()); return
+    """Fusion style + explicit palette so both themes look identical on Windows and Linux.
+    Light = white background, black text. Dark = dark gray, light text."""
     from PySide6.QtGui import QPalette
-    p = QPalette(); c = QColor
-    for role, col in ((QPalette.Window, "#262a30"), (QPalette.WindowText, "#e8eaed"), (QPalette.Base, "#1b1e23"),
-                      (QPalette.AlternateBase, "#262a30"), (QPalette.Text, "#e8eaed"), (QPalette.Button, "#333840"),
-                      (QPalette.ButtonText, "#e8eaed"), (QPalette.ToolTipBase, "#333840"), (QPalette.ToolTipText, "#e8eaed"),
-                      (QPalette.Highlight, "#3b82c4"), (QPalette.HighlightedText, "#ffffff"), (QPalette.PlaceholderText, "#8b929c"),
-                      (QPalette.Link, "#6cb0f0")):
-        p.setColor(role, c(col))
+    app.setStyle("Fusion"); cols = DARK if name == "dark" else LIGHT; p = QPalette()
+    for role in ("Window", "WindowText", "Base", "AlternateBase", "Text", "Button", "ButtonText", "ToolTipBase",
+                 "ToolTipText", "Highlight", "HighlightedText", "PlaceholderText", "Link"):
+        p.setColor(getattr(QPalette, role), QColor(cols[role]))
     for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
-        p.setColor(QPalette.Disabled, role, c("#7a818b"))
+        p.setColor(QPalette.Disabled, role, QColor(cols["Disabled"]))
     app.setPalette(p)
 
 
@@ -475,7 +478,8 @@ class MainWindow(QMainWindow):
         d = SettingsDialog(self, self.ct)
         if d.exec():
             d.save(); apply_theme(QApplication.instance(), self.ct.get_settings()["theme"])
-            self.menu_btn.setIcon(dots_icon()); self.rebuild()
+            self.menu_btn.setIcon(dots_icon()); self.menu_btn.setStyleSheet(""); self.menu_btn.setStyleSheet("QToolButton::menu-indicator{image:none}")  # re-polish for new palette
+            self.rebuild()
 
     def manage_clients(self):
         ManageClientsDialog(self, self.ct).exec(); self.rebuild()
