@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "v5: clients are objects (client_id '0000' = Prime; 0001+ sequential); charge objects reference client_id. v3/v4 files (free-text 'client') still import.",
+  "title": "charge_objects.json",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "charge_objects"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "enum": [
+        3,
+        4,
+        5
+      ]
+    },
+    "charge_objects": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/charge_object"
+      }
+    },
+    "clients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "client_id",
+          "name",
+          "active"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "pattern": "^[0-9]{4}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "active": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "charge_object": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "active",
+        "tasks"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable internal id; survives renames."
+        },
+        "code": {
+          "type": "string",
+          "description": "Optional. Helps the user map to their timecard. Mutable, NOT unique (different clients may share codes)."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required display label, since code is optional."
+        },
+        "description": {
+          "type": "string"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "false hides it from the switcher, history kept."
+        },
+        "sort_order": {
+          "type": "integer"
+        },
+        "tasks": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Must include the task with task_code '0000' (Unallocated), auto-created with each charge object. task_code is unique within this charge object; names need not be.",
+          "items": {
+            "$ref": "#/$defs/task"
+          }
+        },
+        "client": {
+          "type": "string",
+          "description": "Legacy v3/v4 free-text client name; imported by name into a client object."
+        },
+        "favorite": {
+          "type": "boolean",
+          "description": "Favorites are listed first in Quick Add."
+        },
+        "valid_from": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date",
+          "description": "Optional first date the code may be charged."
+        },
+        "valid_to": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date",
+          "description": "Optional last date the code may be charged."
+        },
+        "client_id": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "description": "References clients[].client_id. Default '0000' (Prime)."
+        }
+      }
+    },
+    "task": {
+      "type": "object",
+      "required": [
+        "id",
+        "task_code",
+        "name",
+        "active"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable internal id. Time entries reference charge_object.id + task.id, so same-named tasks under different charge objects are different tasks."
+        },
+        "task_code": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$",
+          "description": "4-digit code; '0000' is reserved for Unallocated. Unique within the charge object."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Not unique, e.g. 'Answering emails' can appear under many charge objects."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional free text."
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "sort_order": {
+          "type": "integer"
+        }
+      }
+    }
+  }
+}

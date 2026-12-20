@@ -1,0 +1,22 @@
+# ChargeTimer
+
+Desktop timer for tracking work across charge codes (clients, charge objects, tasks). Python + PySide6 + SQLite. Windows 11 and Linux.
+
+![screenshot](screenshot.png)
+
+Run:
+  Windows 11 : double-click run-windows.bat (needs Python 3.9+ from python.org; first run installs Qt, ~1 minute)
+  Arch       : sudo pacman -S python   (then ./run-linux.sh)
+  Debian     : sudo apt install python3 python3-venv libxcb-cursor0 libegl1   (then ./run-linux.sh)
+  Fedora     : sudo dnf install python3 xcb-util-cursor   (then ./run-linux.sh)
+
+Data: one SQLite file
+  Windows : %APPDATA%\ChargeTimer\chargetimer.db
+  Linux   : ~/.local/share/ChargeTimer/chargetimer.db   (override with CHARGETIMER_DB=/path/file.db)
+Back up by copying that file while the app is closed.
+
+First steps: three-dots menu > Manage charge objects > Create (or Upload JSON, see charge_objects.example.json
+and charge_objects.schema.json), Manage client objects for clients (0000 = your own company, Prime), then press + (top right) to put a card on the board. Click a task row to start it.
+Keys: Esc stops the timer.
+
+Tests: `pip install jsonschema && python -m unittest discover -s tests`

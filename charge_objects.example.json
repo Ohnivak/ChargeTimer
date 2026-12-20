@@ -1,0 +1,85 @@
+{
+  "schema_version": 5,
+  "charge_objects": [
+    {
+      "id": "cc1",
+      "code": "12345-ABC",
+      "name": "Atlas",
+      "active": true,
+      "sort_order": 1,
+      "tasks": [
+        {
+          "id": "cc1-t0",
+          "task_code": "0000",
+          "name": "Unallocated",
+          "active": true
+        },
+        {
+          "id": "cc1-t1",
+          "task_code": "0010",
+          "name": "Answering emails",
+          "active": true
+        },
+        {
+          "id": "cc1-t2",
+          "task_code": "0020",
+          "name": "Design review",
+          "active": true
+        }
+      ],
+      "favorite": false,
+      "client_id": "0001"
+    },
+    {
+      "id": "cc2",
+      "name": "Borealis",
+      "active": true,
+      "sort_order": 2,
+      "tasks": [
+        {
+          "id": "cc2-t0",
+          "task_code": "0000",
+          "name": "Unallocated",
+          "active": true
+        },
+        {
+          "id": "cc2-t1",
+          "task_code": "0010",
+          "name": "Answering emails",
+          "active": true
+        }
+      ],
+      "favorite": false,
+      "client_id": "0000"
+    },
+    {
+      "id": "cc3",
+      "name": "Borealis (client B)",
+      "code": "12345-ABC",
+      "active": true,
+      "sort_order": 3,
+      "tasks": [
+        {
+          "id": "cc3-t0",
+          "task_code": "0000",
+          "name": "Unallocated",
+          "active": true
+        }
+      ],
+      "favorite": false,
+      "client_id": "0000"
+    }
+  ],
+  "clients": [
+    {
+      "client_id": "0000",
+      "name": "Prime",
+      "active": true
+    },
+    {
+      "client_id": "0001",
+      "name": "Acme",
+      "active": true
+    }
+  ]
+}

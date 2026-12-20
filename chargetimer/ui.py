@@ -1,0 +1,458 @@
+"""ChargeTimer main window (PySide6). Run: python -m chargetimer"""
+import os, sys
+from datetime import datetime, timezone, timedelta
+from PySide6.QtCore import Qt, QTimer, QDate, QDateTime
+from PySide6.QtGui import QAction, QFont, QShortcut, QKeySequence
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QListWidget, QListWidgetItem, QGridLayout, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QDialog,
+    QFormLayout, QLineEdit, QCheckBox, QDialogButtonBox, QComboBox, QDateTimeEdit, QDateEdit, QMenu, QMessageBox,
+    QAbstractItemView, QFrame, QToolButton, QScrollArea, QFileDialog, QSizePolicy)
+from PySide6.QtGui import QFontMetrics, QPixmap, QPainter, QColor, QIcon
+import json
+from .db import ChargeTimer, ValidationError, fmt, parse, UNALLOCATED
+
+
+def default_db_path():
+    if sys.platform.startswith("win"):
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    elif sys.platform == "darwin":
+        base = os.path.expanduser("~/Library/Application Support")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(base, "ChargeTimer", "chargetimer.db")
+
+
+def hms(sec):
+    sec = max(0, int(sec)); return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
+
+
+def utc_to_qdt(s):  # stored UTC string -> local QDateTime
+    return QDateTime.fromSecsSinceEpoch(int(parse(s).timestamp()))
+
+
+def qdt_to_utc(q):
+    return fmt(datetime.fromtimestamp(q.toSecsSinceEpoch(), tz=timezone.utc))
+
+
+def local_day_bounds(qdate):
+    """Local midnight to next local midnight, as aware UTC datetimes (DST-safe)."""
+    a = QDateTime(qdate, QDateTime.currentDateTime().time().fromMSecsSinceStartOfDay(0))
+    b = QDateTime(qdate.addDays(1), a.time())
+    f = lambda q: datetime.fromtimestamp(q.toSecsSinceEpoch(), tz=timezone.utc)
+    return f(a), f(b)
+
+
+class FieldsDialog(QDialog):
+    def __init__(self, parent, title, name="", code=None, code_label="Code (optional)", code_locked=False, active=None):
+        super().__init__(parent); self.setWindowTitle(title)
+        f = QFormLayout(self); self.name = QLineEdit(name); f.addRow("Name", self.name)
+        self.code = None
+        if code is not None:
+            self.code = QLineEdit(code); self.code.setEnabled(not code_locked); f.addRow(code_label, self.code)
+        self.active = None
+        if active is not None:
+            self.active = QCheckBox("Active (uncheck to archive)"); self.active.setChecked(active); f.addRow(self.active)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        f.addRow(bb); self.name.setFocus()
+
+
+class EntryDialog(QDialog):
+    def __init__(self, parent, ct, entry):
+        super().__init__(parent); self.ct, self.entry, self.deleted = ct, entry, False
+        self.setWindowTitle("Edit entry"); f = QFormLayout(self)
+        self.co = QComboBox(); self.task = QComboBox()
+        for co in ct.list_charge_objects(include_inactive=True): self.co.addItem(co["name"], co["id"])
+        self.co.setCurrentIndex(self.co.findData(entry["charge_object_id"]))
+        self.co.currentIndexChanged.connect(lambda: self._fill_tasks(None)); self._fill_tasks(entry["task_id"])
+        self.start = QDateTimeEdit(utc_to_qdt(entry["start"])); self.start.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
+        self.end = None
+        f.addRow("Charge object", self.co); f.addRow("Task", self.task); f.addRow("Start", self.start)
+        if entry["end"]:
+            self.end = QDateTimeEdit(utc_to_qdt(entry["end"])); self.end.setDisplayFormat("yyyy-MM-dd HH:mm:ss"); f.addRow("End", self.end)
+        else:
+            f.addRow("End", QLabel("running"))
+        self.note = QLineEdit(entry.get("note", "")); f.addRow("Note", self.note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        d = QPushButton("Delete entry"); d.clicked.connect(self._delete); bb.addButton(d, QDialogButtonBox.DestructiveRole)
+        f.addRow(bb)
+
+    def _fill_tasks(self, select):
+        self.task.clear()
+        for t in self.ct.get_charge_object(self.co.currentData())["tasks"]:
+            self.task.addItem(f'{t["task_code"]}  {t["name"]}', t["id"])
+        if select: self.task.setCurrentIndex(self.task.findData(select))
+
+    def _delete(self):
+        self.deleted = True; self.accept()
+
+    def values(self):
+        v = dict(charge_object_id=self.co.currentData(), task_id=self.task.currentData(),
+                 start=qdt_to_utc(self.start.dateTime()), note=self.note.text() or None)
+        if self.end: v["end"] = qdt_to_utc(self.end.dateTime())
+        return v
+
+
+
+def dots_icon():
+    """Three vertical dots (kebab menu)."""
+    pm = QPixmap(28, 28); pm.fill(Qt.transparent); p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor("#444")); p.setPen(Qt.NoPen)
+    for i in range(3): p.drawEllipse(11, 4 + i * 8, 6, 6)
+    p.end(); return QIcon(pm)
+
+
+def today_str():
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+class ChargeObjectDialog(QDialog):
+    def __init__(self, parent, ct, co=None):
+        super().__init__(parent); co = co or {}; self.ct = ct; self.setWindowTitle("Edit charge object" if co else "Create charge object")
+        f = QFormLayout(self)
+        self.name = QLineEdit(co.get("name", "")); f.addRow("Name", self.name)
+        self.client = QComboBox(); self.client.setEditable(True); self.client.addItems([c["name"] for c in ct.list_clients()])
+        self.client.setCurrentText(co.get("client_name", ct.get_client("0000")["name"]))
+        f.addRow("Client (type a new name to create one)", self.client)
+        self.code = QLineEdit(co.get("code", "")); f.addRow("Charge code (optional)", self.code)
+        self.fav = QCheckBox("Favorite (listed first in Quick Add)"); self.fav.setChecked(co.get("favorite", False)); f.addRow(self.fav)
+        self.vfrom = QLineEdit(co.get("valid_from", "")); self.vfrom.setPlaceholderText("YYYY-MM-DD, blank = no start"); f.addRow("Valid from", self.vfrom)
+        self.vto = QLineEdit(co.get("valid_to", "")); self.vto.setPlaceholderText("YYYY-MM-DD, blank = no end"); f.addRow("Valid to", self.vto)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        f.addRow(bb); self.name.setFocus()
+
+    def values(self):
+        return dict(name=self.name.text().strip(), client_id=self.ct.resolve_client(self.client.currentText()),
+                    code=self.code.text().strip() or None, favorite=self.fav.isChecked(),
+                    valid_from=self.vfrom.text().strip() or None, valid_to=self.vto.text().strip() or None)
+
+
+class QuickAddDialog(QDialog):
+    """Popup: name/ID field + scrollable list of valid charge objects (favorites first)."""
+    def __init__(self, parent, ct):
+        super().__init__(parent); self.ct = ct; self.chosen = None
+        self.setWindowTitle("Quick add"); self.resize(380, 460); v = QVBoxLayout(self)
+        self.field = QLineEdit(); self.field.setPlaceholderText("Name, client or code…"); v.addWidget(self.field)
+        self.lst = QListWidget(); v.addWidget(self.lst, 1)
+        row = QHBoxLayout(); v.addLayout(row)
+        self.qa = QPushButton("Quick add…"); self.qa.setToolTip("Create a new charge object from the text above")
+        self.qa.clicked.connect(self.quick_create); row.addWidget(self.qa); row.addStretch(1)
+        add = QPushButton("Add card"); add.setDefault(True); add.clicked.connect(self.pick); row.addWidget(add)
+        self.field.textChanged.connect(self.refill); self.lst.itemDoubleClicked.connect(lambda _: self.pick())
+        self.refill(); self.field.setFocus()
+
+    def refill(self):
+        self.lst.clear()
+        for co in self.ct.list_valid_charge_objects(today_str(), self.field.text()):
+            txt = ("★ " if co.get("favorite") else "") + co["name"] + f'  —  {co["client_name"]}' + (f'  [{co["code"]}]' if co.get("code") else "")
+            it = QListWidgetItem(txt); it.setData(Qt.UserRole, co["id"]); self.lst.addItem(it)
+        if self.lst.count(): self.lst.setCurrentRow(0)
+
+    def pick(self):
+        it = self.lst.currentItem()
+        if it: self.chosen = it.data(Qt.UserRole); self.accept()
+
+    def quick_create(self):
+        name = self.field.text().strip()
+        if not name: return QMessageBox.information(self, "Quick add", "Type a name first, then press Quick add.")
+        d = QDialog(self); d.setWindowTitle("Quick add: client"); f = QFormLayout(d)
+        cb = QComboBox(); cb.setEditable(True); cb.addItems([c["name"] for c in self.ct.list_clients()])
+        cb.setCurrentText(self.ct.get_client("0000")["name"]); f.addRow(f'Client for "{name}" (type a new name to create one)', cb)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); f.addRow(bb)
+        if d.exec():
+            self.chosen = self.ct.add_charge_object(name, client_id=self.ct.resolve_client(cb.currentText()))["id"]; self.accept()
+
+
+class ManageDialog(QDialog):
+    def __init__(self, parent, ct):
+        super().__init__(parent); self.ct = ct; self.changed = False
+        self.setWindowTitle("Manage charge objects"); self.resize(520, 460); v = QVBoxLayout(self)
+        self.lst = QListWidget(); v.addWidget(self.lst, 1); row = QHBoxLayout(); v.addLayout(row)
+        for txt, fn in (("Create…", self.create), ("Edit…", self.edit), ("Enable / Disable", self.toggle), ("Upload JSON…", self.upload)):
+            b = QPushButton(txt); b.clicked.connect(fn); row.addWidget(b)
+        self.lst.itemDoubleClicked.connect(lambda _: self.edit()); self.fill()
+
+    def fill(self):
+        self.lst.clear()
+        for co in self.ct.list_charge_objects(include_inactive=True):
+            txt = co["name"] + f' — {co["client_name"]}' + (f' [{co["code"]}]' if co.get("code") else "") + ("" if co["active"] else "   (disabled)")
+            it = QListWidgetItem(txt); it.setData(Qt.UserRole, co["id"]); self.lst.addItem(it)
+
+    def cur(self):
+        it = self.lst.currentItem(); return it.data(Qt.UserRole) if it else None
+
+    def create(self):
+        d = ChargeObjectDialog(self, self.ct)
+        if d.exec():
+            try: self.ct.add_charge_object(**d.values())
+            except ValidationError as e: return QMessageBox.warning(self, "ChargeTimer", str(e))
+            self.changed = True; self.fill()
+
+    def edit(self):
+        i = self.cur()
+        if not i: return
+        d = ChargeObjectDialog(self, self.ct, self.ct.get_charge_object(i, False))
+        if d.exec():
+            try: self.ct.update_charge_object(i, **d.values())
+            except ValidationError as e: return QMessageBox.warning(self, "ChargeTimer", str(e))
+            self.changed = True; self.fill()
+
+    def toggle(self):
+        i = self.cur()
+        if not i: return
+        co = self.ct.get_charge_object(i, False); self.ct.update_charge_object(i, active=not co["active"])
+        self.changed = True; self.fill()
+
+    def upload(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Upload charge_objects JSON", "", "JSON (*.json)")
+        if not path: return
+        try:
+            with open(path, encoding="utf-8") as fh: n = self.ct.import_charge_objects(json.load(fh))
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            return QMessageBox.warning(self, "ChargeTimer", f"Could not import: {e}")
+        QMessageBox.information(self, "ChargeTimer", f"Imported {n} new charge object(s). Existing ids were skipped.")
+        self.changed = True; self.fill()
+
+
+class ManageClientsDialog(QDialog):
+    def __init__(self, parent, ct):
+        super().__init__(parent); self.ct = ct; self.setWindowTitle("Manage client objects"); self.resize(440, 400); v = QVBoxLayout(self)
+        self.lst = QListWidget(); v.addWidget(self.lst, 1); row = QHBoxLayout(); v.addLayout(row)
+        for txt, fn in (("Create…", self.create), ("Rename…", self.rename), ("Enable / Disable", self.toggle)):
+            b = QPushButton(txt); b.clicked.connect(fn); row.addWidget(b)
+        self.lst.itemDoubleClicked.connect(lambda _: self.rename()); self.fill()
+        v.addWidget(QLabel("Client 0000 is your own company. Timers show the name, not the number."))
+
+    def fill(self):
+        self.lst.clear()
+        for c in self.ct.list_clients(include_inactive=True):
+            it = QListWidgetItem(f'{c["client_id"]}   {c["name"]}' + ("" if c["active"] else "   (disabled)")); it.setData(Qt.UserRole, c["client_id"]); self.lst.addItem(it)
+
+    def cur(self):
+        it = self.lst.currentItem(); return it.data(Qt.UserRole) if it else None
+
+    def _name(self, title, name=""):
+        d = FieldsDialog(self, title, name)
+        return d.name.text().strip() if d.exec() else None
+
+    def create(self):
+        n = self._name("Create client")
+        if n:
+            try: self.ct.add_client(n)
+            except ValidationError as e: return QMessageBox.warning(self, "ChargeTimer", str(e))
+            self.fill()
+
+    def rename(self):
+        i = self.cur()
+        if not i: return
+        n = self._name("Rename client", self.ct.get_client(i)["name"])
+        if n:
+            try: self.ct.update_client(i, name=n)
+            except ValidationError as e: return QMessageBox.warning(self, "ChargeTimer", str(e))
+            self.fill()
+
+    def toggle(self):
+        i = self.cur()
+        if not i: return
+        try: self.ct.update_client(i, active=not self.ct.get_client(i)["active"])
+        except ValidationError as e: return QMessageBox.warning(self, "ChargeTimer", str(e))
+        self.fill()
+
+
+class ManualDialog(QDialog):
+    """[ASSUMPTION] 'Manual mode' = review the day's entries and add/edit/delete them by hand."""
+    def __init__(self, parent, ct):
+        super().__init__(parent); self.ct = ct; self.setWindowTitle("Manual mode"); self.resize(760, 460); v = QVBoxLayout(self)
+        nav = QHBoxLayout(); v.addLayout(nav)
+        self.date = QDateEdit(QDate.currentDate()); self.date.setCalendarPopup(True); self.date.dateChanged.connect(self.fill)
+        prev = QPushButton("◀"); prev.clicked.connect(lambda: self.date.setDate(self.date.date().addDays(-1)))
+        nxt = QPushButton("▶"); nxt.clicked.connect(lambda: self.date.setDate(self.date.date().addDays(1)))
+        add = QPushButton("+ Add entry"); add.clicked.connect(self.add)
+        for w in (prev, self.date, nxt): nav.addWidget(w)
+        nav.addStretch(1); nav.addWidget(add)
+        self.t = QTableWidget(0, 5); self.t.setHorizontalHeaderLabels(["Charge object", "Task", "Start", "End", "Duration"])
+        self.t.setEditTriggers(QAbstractItemView.NoEditTriggers); self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); self.t.verticalHeader().hide()
+        self.t.cellDoubleClicked.connect(self.edit); v.addWidget(self.t); v.addWidget(QLabel("Double-click an entry to edit or delete it."))
+        self.fill()
+
+    def names(self):
+        out = {}
+        for co in self.ct.list_charge_objects(include_inactive=True):
+            for t in co["tasks"]: out[t["id"]] = (co["name"], f'{t["task_code"]}  {t["name"]}')
+        return out
+
+    def fill(self, *_):
+        a, b = local_day_bounds(self.date.date()); names = self.names(); ents = self.ct.list_entries(a, b); self.t.setRowCount(len(ents))
+        for i, e in enumerate(ents):
+            end = parse(e["end"]) if e["end"] else datetime.now(timezone.utc)
+            vals = (*names[e["task_id"]], utc_to_qdt(e["start"]).toString("yyyy-MM-dd HH:mm:ss"),
+                    utc_to_qdt(e["end"]).toString("yyyy-MM-dd HH:mm:ss") if e["end"] else "running", hms((end - parse(e["start"])).total_seconds()))
+            for j, txt in enumerate(vals):
+                it = QTableWidgetItem(txt); it.setData(Qt.UserRole, e["id"]); self.t.setItem(i, j, it)
+
+    def edit(self, row, _c):
+        eid = self.t.item(row, 0).data(Qt.UserRole); e = next(x for x in self.ct.list_entries() if x["id"] == eid)
+        d = EntryDialog(self, self.ct, e)
+        if d.exec():
+            try:
+                if d.deleted: self.ct.delete_entry(eid)
+                else: self.ct.edit_entry(eid, **d.values())
+            except ValidationError as ex: return QMessageBox.warning(self, "ChargeTimer", str(ex))
+            self.fill()
+
+    def add(self):
+        cos = self.ct.list_valid_charge_objects(today_str())
+        if not cos: return QMessageBox.information(self, "ChargeTimer", "No valid charge objects yet.")
+        t0 = cos[0]["tasks"][0]
+        base = QDateTime(self.date.date(), QDateTime.currentDateTime().time().fromMSecsSinceStartOfDay(9 * 3600 * 1000))
+        e = self.ct.add_entry(cos[0]["id"], t0["id"], qdt_to_utc(base), qdt_to_utc(base.addSecs(3600)))
+        self.fill()
+
+
+class Card(QFrame):
+    def __init__(self, win, co):
+        super().__init__(); self.win, self.co = win, co; self.setFrameShape(QFrame.StyledPanel); self.setObjectName("card")
+        v = QVBoxLayout(self)
+        self.head = QPushButton(); self.head.setFlat(True); self.head.setMinimumHeight(70); self.head.setStyleSheet("text-align:left;padding:6px")
+        self.head.clicked.connect(lambda: self.win.start(co["id"], None))
+        self.head.setContextMenuPolicy(Qt.CustomContextMenu); self.head.customContextMenuRequested.connect(lambda p: self.menu(self.head.mapToGlobal(p)))
+        v.addWidget(self.head)
+        self.tasks = [t for t in co["tasks"] if t["active"]]; self.table = None; self.times = {}
+        if len(self.tasks) > 1:
+            self.table = QTableWidget(len(self.tasks), 2); self.table.horizontalHeader().hide(); self.table.verticalHeader().hide()
+            self.table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.table.setSelectionMode(QAbstractItemView.NoSelection)
+            self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch); self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
+            bf = QFont(self.table.font()); bf.setBold(True)  # wide enough for bold "hhh:mm:ss"
+            self.table.setColumnWidth(1, QFontMetrics(bf).horizontalAdvance("000:00:00") + 28)
+            self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            for i, t in enumerate(self.tasks):
+                self.table.setItem(i, 0, QTableWidgetItem(f'{t["task_code"]}  {t["name"]}')); self.table.setItem(i, 1, QTableWidgetItem("0:00:00"))
+            self.table.setFixedHeight(self.table.verticalHeader().length() + 4)
+            self.table.cellClicked.connect(lambda r, c: self.win.start(co["id"], self.tasks[r]["id"]))
+            self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+            self.table.customContextMenuRequested.connect(lambda p: self.task_menu(p))
+            v.addWidget(self.table)
+        self.plus = QPushButton("+"); self.plus.setToolTip("Add task"); self.plus.setMaximumWidth(48); self.plus.clicked.connect(lambda: self.win.add_task(co["id"])); v.addWidget(self.plus, 0, Qt.AlignLeft)
+
+    def menu(self, gpos):
+        m = QMenu(self); m.addAction("Edit charge object…", lambda: self.win.edit_co(self.co["id"])); m.addAction("Remove card", lambda: self.win.unpin(self.co["id"])); m.exec(gpos)
+
+    def task_menu(self, pos):
+        r = self.table.rowAt(pos.y())
+        if r < 0: return
+        m = QMenu(self); m.addAction("Edit task…", lambda: self.win.edit_task(self.co["id"], self.tasks[r]["id"])); m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def update_times(self, per_task, running_task):
+        total = sum(per_task.get(t["id"], 0) for t in self.co["tasks"])
+        sub = " · ".join(x for x in (self.co.get("client_name"), self.co.get("code")) if x)
+        on = running_task is not None
+        self.head.setText(f'{self.co["name"]}' + (f"   {sub}" if sub else "") + f"\n{hms(total)}" + ("   ● running" if on else ""))
+        f = self.head.font(); f.setPointSize(13); f.setBold(True); self.head.setFont(f)
+        self.setStyleSheet("#card{background:#165B33;border:2px solid #0f4226}" if on else "")  # Christmas green
+        self.head.setStyleSheet("text-align:left;padding:6px;" + ("color:white;" if on else ""))
+        self.plus.setStyleSheet("")
+        if self.table:
+            for i, t in enumerate(self.tasks):
+                self.table.item(i, 1).setText(hms(per_task.get(t["id"], 0)))
+                bold = t["id"] == running_task
+                for c in (0, 1):
+                    ft = self.table.item(i, c).font(); ft.setBold(bold); self.table.item(i, c).setFont(ft)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, ct):
+        super().__init__(); self.ct = ct; self.cards = []; self.setWindowTitle("ChargeTimer"); self.resize(900, 720)
+        root = QWidget(); self.setCentralWidget(root); v = QVBoxLayout(root)
+        top = QHBoxLayout(); v.addLayout(top)
+        self.menu_btn = QToolButton(); self.menu_btn.setIcon(dots_icon()); self.menu_btn.setIconSize(self.menu_btn.iconSize() * 1.6); self.menu_btn.setStyleSheet("QToolButton::menu-indicator{image:none}")
+        self.menu_btn.setPopupMode(QToolButton.InstantPopup); self.menu_btn.setToolTip("Menu")
+        m = QMenu(self); m.addAction("Manage charge objects…", self.manage); m.addAction("Manage client objects…", self.manage_clients); m.addAction("Manual mode…", self.manual); self.menu_btn.setMenu(m)
+        self.day = QLabel("0:00:00"); self.day.setAlignment(Qt.AlignCenter); self.day.setFont(QFont("monospace", 30, QFont.Bold))
+        self.day.setToolTip("Total time today")
+        plus = QToolButton(); plus.setText("＋"); plus.setToolTip("Quick Add"); plus.clicked.connect(self.quick_add)
+        pf = plus.font(); pf.setPointSize(20); plus.setFont(pf)
+        top.addWidget(self.menu_btn); top.addWidget(self.day, 1); top.addWidget(plus)
+        self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); v.addWidget(self.scroll, 1)
+        self.holder = QWidget(); self.grid = QGridLayout(self.holder); self.grid.setAlignment(Qt.AlignTop); self.scroll.setWidget(self.holder)
+        self.empty = QLabel("No cards yet. Press ＋ (top right) to add a charge object."); self.empty.setAlignment(Qt.AlignCenter)
+        bot = QHBoxLayout(); v.addLayout(bot)
+        self.stop_btn = QPushButton("■  Stop"); self.stop_btn.setMinimumSize(120, 48)
+        self.stop_btn.setStyleSheet("QPushButton{background:#d33;color:white;font-weight:bold;border-radius:6px}QPushButton:disabled{background:#c9a0a0}")
+        self.stop_btn.clicked.connect(self.stop); bot.addWidget(self.stop_btn); bot.addStretch(1)
+        QShortcut(QKeySequence("Escape"), self, activated=self.stop)
+        self.timer = QTimer(self); self.timer.timeout.connect(self.tick); self.timer.start(1000)
+        self.rebuild()
+
+    def error(self, e): QMessageBox.warning(self, "ChargeTimer", str(e))
+
+    def rebuild(self):
+        while self.grid.count():
+            w = self.grid.takeAt(0).widget(); w.setParent(None); w.deleteLater()
+        self.cards = [Card(self, co) for co in self.ct.board()]
+        for i, c in enumerate(self.cards): self.grid.addWidget(c, i // 2, i % 2, Qt.AlignTop)
+        self.grid.setColumnStretch(0, 1); self.grid.setColumnStretch(1, 1); self.grid.setRowStretch(len(self.cards) // 2 + 1, 1)
+        if not self.cards: self.grid.addWidget(self.empty, 0, 0, 1, 2); self.empty.show()
+        self.tick()
+
+    def tick(self):
+        a, b = local_day_bounds(QDate.currentDate()); tot = self.ct.totals(a, b); run = self.ct.running()
+        per_task = {tid: s for (_, tid), s in tot.items()}
+        for c in self.cards:
+            c.update_times(per_task, run["task_id"] if run and run["charge_object_id"] == c.co["id"] else None)
+        self.day.setText(hms(sum(tot.values()))); self.stop_btn.setEnabled(bool(run))
+        self.setWindowTitle("ChargeTimer" + (" ● running" if run else ""))
+
+    # ---- actions
+    def start(self, co_id, task_id):
+        try: self.ct.start(co_id, task_id)
+        except ValidationError as e: return self.error(e)
+        self.tick()
+
+    def stop(self): self.ct.stop(); self.tick()
+
+    def unpin(self, co_id): self.ct.unpin(co_id); self.rebuild()
+
+    def quick_add(self):
+        d = QuickAddDialog(self, self.ct)
+        if d.exec() and d.chosen: self.ct.pin(d.chosen); self.rebuild()
+
+    def manage(self):
+        d = ManageDialog(self, self.ct); d.exec(); self.rebuild()
+
+    def manage_clients(self):
+        ManageClientsDialog(self, self.ct).exec(); self.rebuild()
+
+    def manual(self):
+        ManualDialog(self, self.ct).exec(); self.tick()
+
+    def add_task(self, co_id):
+        d = FieldsDialog(self, "New task", code="", code_label="Task code (4 digits, blank = auto)")
+        if d.exec():
+            try: self.ct.add_task(co_id, d.name.text().strip(), d.code.text().strip() or None)
+            except ValidationError as e: return self.error(e)
+            self.rebuild()
+
+    def edit_task(self, co_id, task_id):
+        t = self.ct.get_task(co_id, task_id)
+        d = FieldsDialog(self, "Edit task", t["name"], t["task_code"], "Task code", t["task_code"] == UNALLOCATED, t["active"])
+        if d.exec():
+            f = dict(name=d.name.text().strip(), active=d.active.isChecked())
+            if t["task_code"] != UNALLOCATED: f["task_code"] = d.code.text().strip()
+            try: self.ct.update_task(co_id, task_id, **f)
+            except ValidationError as e: return self.error(e)
+            self.rebuild()
+
+    def edit_co(self, co_id):
+        d = ChargeObjectDialog(self, self.ct, self.ct.get_charge_object(co_id, False))
+        if d.exec():
+            try: self.ct.update_charge_object(co_id, **d.values())
+            except ValidationError as e: return self.error(e)
+            self.rebuild()
+
+
+def main(argv=None):
+    path = os.environ.get("CHARGETIMER_DB") or default_db_path()
+    app = QApplication(argv or sys.argv); app.setApplicationName("ChargeTimer")
+    ct = ChargeTimer(path)
+    w = MainWindow(ct); w.show()
+    return app.exec()

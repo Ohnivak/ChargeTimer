@@ -1,0 +1,137 @@
+import sys, os, tempfile, unittest
+from datetime import datetime, timezone, timedelta
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import jsonschema  # noqa (dev-only, for schema roundtrip test)
+from chargetimer import ChargeTimer, ValidationError
+
+class Clock:
+    def __init__(self): self.t = datetime(2026, 12, 20, 9, 0, 0, tzinfo=timezone.utc)
+    def __call__(self): return self.t
+    def adv(self, **kw): self.t += timedelta(**kw)
+
+class T(unittest.TestCase):
+    def setUp(self):
+        self.d = os.path.join(tempfile.mkdtemp(), 'ct.db'); self.c = Clock(); self.ct = ChargeTimer(self.d, self.c)
+        self.co = self.ct.add_charge_object("Atlas", code="123")
+        self.t1 = self.ct.add_task(self.co["id"], "Answering emails"); self.co = self.ct.get_charge_object(self.co["id"])
+
+    def test_auto_0000_and_numbering(self):
+        self.assertEqual([t["task_code"] for t in self.co["tasks"]], ["0000", "0010"])
+        self.assertEqual(self.ct.add_task(self.co["id"], "X")["task_code"], "0020")
+
+    def test_same_name_different_tasks_and_duplicate_codes_ok(self):
+        co2 = self.ct.add_charge_object("B", code="123")
+        t2 = self.ct.add_task(co2["id"], "Answering emails")
+        self.assertNotEqual(self.t1["id"], t2["id"])
+
+    def test_duplicate_task_code_rejected(self):
+        with self.assertRaises(ValidationError): self.ct.add_task(self.co["id"], "Y", task_code="0010")
+
+    def test_switch_and_totals(self):
+        self.ct.start(self.co["id"], self.t1["id"]); self.c.adv(minutes=30)
+        self.ct.start(self.co["id"])  # -> 0000
+        self.c.adv(minutes=15); self.ct.stop()
+        tot = self.ct.day_totals("2026-12-20")
+        un = self.co["tasks"][0]["id"]
+        self.assertEqual(tot[(self.co["id"], self.t1["id"])], 1800)
+        self.assertEqual(tot[(self.co["id"], un)], 900)
+        self.assertIsNone(self.ct.running())
+
+    def test_only_one_running_and_noop_restart(self):
+        a = self.ct.start(self.co["id"], self.t1["id"]); self.c.adv(minutes=5)
+        self.assertEqual(self.ct.start(self.co["id"], self.t1["id"])["id"], a["id"])
+        self.assertEqual(len(self.ct.list_entries()), 1)
+
+    def test_inactive_task_rejected(self):
+        self.ct.update_task(self.co["id"], self.t1["id"], active=False)
+        with self.assertRaises(ValidationError): self.ct.start(self.co["id"], self.t1["id"])
+
+    def test_cannot_deactivate_0000(self):
+        with self.assertRaises(ValidationError):
+            self.ct.update_task(self.co["id"], self.co["tasks"][0]["id"], active=False)
+
+    def test_edit_rolls_back_on_error_and_persists(self):
+        e = self.ct.add_entry(self.co["id"], self.t1["id"], "2026-12-20T10:00:00Z", "2026-12-20T11:00:00Z")
+        with self.assertRaises(ValidationError): self.ct.edit_entry(e["id"], end="2026-12-20T09:00:00Z")
+        self.assertEqual(self.ct.list_entries()[0]["end"], "2026-12-20T11:00:00Z")
+        ct2 = ChargeTimer(self.d, self.c)
+        self.assertEqual(len(ct2.list_entries()), 1)
+        self.assertEqual(len(ct2.list_charge_objects()), 1)
+
+    def test_totals_clip_to_day(self):
+        self.ct.add_entry(self.co["id"], self.t1["id"], "2026-12-19T23:00:00Z", "2026-12-20T01:00:00Z")
+        self.assertEqual(sum(self.ct.day_totals("2026-12-20").values()), 3600)
+
+    def test_db_rejects_second_running_entry(self):
+        self.ct.start(self.co["id"], self.t1["id"])
+        with self.assertRaises(__import__('sqlite3').IntegrityError):
+            self.ct.db.execute("INSERT INTO time_entries(id,charge_object_id,task_id,start) VALUES ('x',?,?,'2026-12-20T09:00:00Z')", (self.co["id"], self.t1["id"]))
+
+    def test_export_import_roundtrip_matches_schema(self):
+        import json, jsonschema
+        doc = self.ct.export_charge_objects()
+        jsonschema.validate(doc, json.load(open(os.path.join(os.path.dirname(__file__), "..", "charge_objects.schema.json"))))
+        other = ChargeTimer(":memory:", self.c); other.import_charge_objects(doc)
+        self.assertEqual(other.export_charge_objects(), doc)
+
+
+class T2(unittest.TestCase):
+    def test_valid_list_board_and_migration(self):
+        import sqlite3
+        ct = ChargeTimer(":memory:", Clock())
+        acme = ct.add_client("Acme"); a = ct.add_charge_object("Zeta", favorite=True, client_id=acme["client_id"])
+        b = ct.add_charge_object("Alpha", valid_to="2026-12-01")
+        c = ct.add_charge_object("Beta", valid_from="2027-01-01")
+        d = ct.add_charge_object("Gamma"); ct.update_charge_object(d["id"], active=False)
+        names = [x["name"] for x in ct.list_valid_charge_objects("2026-12-20")]
+        self.assertEqual(names, ["Zeta"])
+        self.assertEqual([x["name"] for x in ct.list_valid_charge_objects("2026-12-20", "acm")], ["Zeta"])
+        ct.pin(a["id"]); ct.pin(a["id"]); self.assertEqual(len(ct.board()), 1)
+        ct.unpin(a["id"]); self.assertEqual(ct.board(), [])
+        self.assertEqual([c["name"] for c in ct.list_clients()], ["Prime", "Acme"])
+        with self.assertRaises(ValidationError): ct.update_charge_object(a["id"], valid_to="soon")
+
+    def test_old_db_migrates(self):
+        import sqlite3, tempfile
+        path = os.path.join(tempfile.mkdtemp(), "old.db")
+        db = sqlite3.connect(path)
+        db.executescript("CREATE TABLE charge_objects (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT, description TEXT, active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER);"
+                         "INSERT INTO charge_objects VALUES ('x','Old',NULL,NULL,1,1);")
+        db.commit(); db.close()
+        ct = ChargeTimer(path)
+        self.assertEqual(ct.get_charge_object("x", False)["name"], "Old")
+        ct.update_charge_object("x", favorite=True); self.assertTrue(ct.get_charge_object("x", False)["favorite"])
+
+    def test_clients(self):
+        ct = ChargeTimer(":memory:", Clock())
+        self.assertEqual([(c["client_id"], c["name"]) for c in ct.list_clients()], [("0000", "Prime")])
+        a, b = ct.add_client("Acme"), ct.add_client("Globex")
+        self.assertEqual((a["client_id"], b["client_id"]), ("0001", "0002"))
+        ct.update_client("0000", name="MyCo"); self.assertEqual(ct.get_client("0000")["name"], "MyCo")
+        with self.assertRaises(ValidationError): ct.update_client("0000", active=False)
+        with self.assertRaises(ValidationError): ct.update_client("0001", name="  ")
+        self.assertEqual(ct.resolve_client("acme"), "0001"); self.assertEqual(ct.resolve_client(""), "0000")
+        c3 = ct.resolve_client("Initech"); self.assertEqual(c3, "0003")
+        co = ct.add_charge_object("Proj", client_id="0001")
+        self.assertEqual(co["client_name"], "Acme"); ct.update_client("0001", name="Acme Corp")
+        self.assertEqual(ct.get_charge_object(co["id"], False)["client_name"], "Acme Corp")
+        self.assertEqual(ct.add_charge_object("Own")["client_id"], "0000")
+        self.assertEqual([x["name"] for x in ct.list_valid_charge_objects("2026-12-20", "acme corp")], ["Proj"])
+        ct.update_client("0001", active=False)
+        self.assertEqual([x["name"] for x in ct.list_valid_charge_objects("2026-12-20", "proj")], [])
+        with self.assertRaises(ValidationError): ct.add_charge_object("Bad", client_id="0099")
+
+    def test_v4_free_text_client_migrates_and_imports(self):
+        import tempfile, sqlite3
+        path = os.path.join(tempfile.mkdtemp(), "v4.db"); db = sqlite3.connect(path)
+        db.executescript("CREATE TABLE charge_objects (id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT, client TEXT, favorite INTEGER NOT NULL DEFAULT 0, valid_from TEXT, valid_to TEXT, description TEXT, active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER);"
+                         "INSERT INTO charge_objects(id,name,client) VALUES ('x','A','Acme'),('y','B',NULL);"); db.commit(); db.close()
+        ct = ChargeTimer(path)
+        self.assertEqual(ct.get_charge_object("x", False)["client_name"], "Acme")
+        self.assertEqual(ct.get_charge_object("y", False)["client_name"], "Prime")
+        ct2 = ChargeTimer(":memory:")
+        doc = {"schema_version": 4, "charge_objects": [{"id": "q", "name": "Q", "client": "Initech", "active": True,
+               "tasks": [{"id": "t", "task_code": "0000", "name": "Unallocated", "active": True}]}]}
+        ct2.import_charge_objects(doc); self.assertEqual(ct2.get_charge_object("q", False)["client_name"], "Initech")
+
+if __name__ == "__main__": unittest.main()
