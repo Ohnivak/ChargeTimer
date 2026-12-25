@@ -86,7 +86,7 @@ class EntryDialog(QDialog):
     def _fill_tasks(self, select):
         self.task.clear()
         for t in self.ct.get_charge_object(self.co.currentData())["tasks"]:
-            self.task.addItem(f'{t["task_code"]}  {t["name"]}', t["id"])
+            self.task.addItem(t["name"], t["id"])
         if select: self.task.setCurrentIndex(self.task.findData(select))
 
     def _delete(self):
@@ -137,21 +137,23 @@ class SettingsDialog(QDialog):
     def __init__(self, parent, ct):
         super().__init__(parent); self.ct = ct; self.setWindowTitle("Settings"); v = QVBoxLayout(self)
         cur = ct.get_settings()
-        box = QFrame(); box.setFrameShape(QFrame.StyledPanel); f = QFormLayout(box)
+        f = QFormLayout(); f.setVerticalSpacing(10)
         self.theme = QComboBox(); self.theme.addItem("Light", "light"); self.theme.addItem("Dark", "dark")
         self.theme.setCurrentIndex(self.theme.findData(cur["theme"])); f.addRow("Color theme", self.theme)
         self.week = QComboBox(); [self.week.addItem(k.capitalize(), k) for k in SETTING_CHOICES["week_start"]]
         self.week.setCurrentIndex(self.week.findData(cur["week_start"])); f.addRow("Work week begins on", self.week)
-        v.addWidget(QLabel("<b>Appearance</b>")); v.addWidget(box)
-        box2 = QFrame(); box2.setFrameShape(QFrame.StyledPanel); f2 = QFormLayout(box2)
+        v.addWidget(self._head("Appearance")); v.addLayout(f); v.addSpacing(10)
+        f2 = QFormLayout(); f2.setVerticalSpacing(10)
         self.mode = QComboBox(); [self.mode.addItem(MODE_LABELS[k], k) for k in SETTING_CHOICES["rounding_mode"]]
         self.mode.setCurrentIndex(self.mode.findData(cur["rounding_mode"])); f2.addRow("Rounding behavior", self.mode)
         self.inc = QComboBox(); [self.inc.addItem(INC_LABELS[k], k) for k in SETTING_CHOICES["rounding_increment"]]
         self.inc.setCurrentIndex(self.inc.findData(cur["rounding_increment"])); f2.addRow("Rounding to nearest", self.inc)
-        hint = QLabel("Rounded hours are shown next to the exact times, per task per day."); hint.setWordWrap(True); f2.addRow(hint)
-        v.addWidget(QLabel("<b>Rounding</b>")); v.addWidget(box2)
-        later = QLabel("Timer appearance and views: coming later."); later.setEnabled(False); v.addWidget(later)
+        v.addWidget(self._head("Rounding")); v.addLayout(f2); v.addSpacing(8)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(self.accept); bb.rejected.connect(self.reject); v.addWidget(bb)
+
+    @staticmethod
+    def _head(txt):
+        l = QLabel(txt); f = l.font(); f.setPointSize(14); f.setBold(True); l.setFont(f); return l
 
     def save(self):
         self.ct.set_setting("theme", self.theme.currentData()); self.ct.set_setting("rounding_mode", self.mode.currentData())
@@ -188,8 +190,9 @@ class QuickAddDialog(QDialog):
     def __init__(self, parent, ct):
         super().__init__(parent); self.ct = ct; self.chosen = None
         self.setWindowTitle("Quick add"); self.resize(380, 460); v = QVBoxLayout(self)
-        self.field = QLineEdit(); self.field.setPlaceholderText("Name, client or code…"); v.addWidget(self.field)
-        self.lst = QListWidget(); v.addWidget(self.lst, 1)
+        self.field = QLineEdit(); self.field.setPlaceholderText("Search name, client or code…"); self.field.setMinimumHeight(34); v.addWidget(self.field)
+        self.lst = QListWidget(); self.lst.setFrameShape(QFrame.NoFrame); self.lst.setSpacing(2); self.lst.setStyleSheet("QListWidget::item{padding:6px 8px;border-radius:8px}QListWidget::item:selected{background:palette(highlight);color:palette(highlighted-text)}")
+        lf = self.lst.font(); lf.setPointSize(12); self.lst.setFont(lf); v.addWidget(self.lst, 1)
         row = QHBoxLayout(); v.addLayout(row)
         self.qa = QPushButton("Quick add…"); self.qa.setToolTip("Create a new charge object from the text above")
         self.qa.clicked.connect(self.quick_create); row.addWidget(self.qa); row.addStretch(1)
@@ -200,8 +203,8 @@ class QuickAddDialog(QDialog):
     def refill(self):
         self.lst.clear()
         for co in self.ct.list_valid_charge_objects(today_str(), self.field.text()):
-            txt = ("★ " if co.get("favorite") else "") + co["name"] + f'  —  {co["client_name"]}' + (f'  [{co["code"]}]' if co.get("code") else "")
-            it = QListWidgetItem(txt); it.setData(Qt.UserRole, co["id"]); self.lst.addItem(it)
+            sub = " · ".join(x for x in (co["client_name"], co.get("code")) if x)
+            it = QListWidgetItem(("★  " if co.get("favorite") else "") + co["name"] + f"\n{sub}"); it.setData(Qt.UserRole, co["id"]); self.lst.addItem(it)
         if self.lst.count(): self.lst.setCurrentRow(0)
 
     def pick(self):
@@ -223,7 +226,7 @@ class ManageDialog(QDialog):
     def __init__(self, parent, ct):
         super().__init__(parent); self.ct = ct; self.changed = False
         self.setWindowTitle("Manage charge objects"); self.resize(520, 460); v = QVBoxLayout(self)
-        self.lst = QListWidget(); v.addWidget(self.lst, 1); row = QHBoxLayout(); v.addLayout(row)
+        self.lst = QListWidget(); self.lst.setFrameShape(QFrame.NoFrame); self.lst.setSpacing(1); v.addWidget(self.lst, 1); row = QHBoxLayout(); v.addLayout(row)
         for txt, fn in (("Create…", self.create), ("Edit…", self.edit), ("Enable / Disable", self.toggle), ("Upload JSON…", self.upload)):
             b = QPushButton(txt); b.clicked.connect(fn); row.addWidget(b)
         self.lst.itemDoubleClicked.connect(lambda _: self.edit()); self.fill()
@@ -273,16 +276,16 @@ class ManageDialog(QDialog):
 class ManageClientsDialog(QDialog):
     def __init__(self, parent, ct):
         super().__init__(parent); self.ct = ct; self.setWindowTitle("Manage client objects"); self.resize(440, 400); v = QVBoxLayout(self)
-        self.lst = QListWidget(); v.addWidget(self.lst, 1); row = QHBoxLayout(); v.addLayout(row)
+        self.lst = QListWidget(); self.lst.setFrameShape(QFrame.NoFrame); self.lst.setSpacing(1); v.addWidget(self.lst, 1); row = QHBoxLayout(); v.addLayout(row)
         for txt, fn in (("Create…", self.create), ("Rename…", self.rename), ("Enable / Disable", self.toggle)):
             b = QPushButton(txt); b.clicked.connect(fn); row.addWidget(b)
         self.lst.itemDoubleClicked.connect(lambda _: self.rename()); self.fill()
-        v.addWidget(QLabel("Client 0000 is your own company. Timers show the name, not the number."))
+        hint = QLabel("The first client is your own company."); hint.setEnabled(False); v.addWidget(hint)
 
     def fill(self):
         self.lst.clear()
         for c in self.ct.list_clients(include_inactive=True):
-            it = QListWidgetItem(f'{c["client_id"]}   {c["name"]}' + ("" if c["active"] else "   (disabled)")); it.setData(Qt.UserRole, c["client_id"]); self.lst.addItem(it)
+            it = QListWidgetItem(c["name"] + ("   (disabled)" if not c["active"] else "")); it.setData(Qt.UserRole, c["client_id"]); self.lst.addItem(it)
 
     def cur(self):
         it = self.lst.currentItem(); return it.data(Qt.UserRole) if it else None
@@ -335,7 +338,7 @@ class ManualDialog(QDialog):
     def names(self):
         out = {}
         for co in self.ct.list_charge_objects(include_inactive=True):
-            for t in co["tasks"]: out[t["id"]] = (co["name"], f'{t["task_code"]}  {t["name"]}')
+            for t in co["tasks"]: out[t["id"]] = (co["name"], t["name"])
         return out
 
     def fill(self, *_):
@@ -366,54 +369,124 @@ class ManualDialog(QDialog):
         self.fill()
 
 
+def is_dark(w=None):
+    return QApplication.palette().window().color().lightness() < 128
+
+
+def tint(alpha_on_white, alpha_on_dark=None):
+    """Subtle fill for idle surfaces that works in both themes."""
+    return QColor(255, 255, 255, alpha_on_dark if alpha_on_dark is not None else 14) if is_dark() else QColor(0, 0, 0, alpha_on_white)
+
+
+RUN_GREEN = "#165B33"
+
+
+def task_label(t):
+    return t["name"]  # the 4-digit task code is bookkeeping, not something to read at a glance
+
+
+class _Clickable(QWidget):
+    """A plain widget that reports left clicks and shows a hover highlight."""
+    def __init__(self, on_click, on_menu=None, radius=10):
+        super().__init__(); self._click, self._menu, self._hover, self._r = on_click, on_menu, False, radius
+        self.setCursor(Qt.PointingHandCursor); self.setAttribute(Qt.WA_Hover)
+        if on_menu: self.setContextMenuPolicy(Qt.CustomContextMenu); self.customContextMenuRequested.connect(lambda p: on_menu(self.mapToGlobal(p)))
+
+    def enterEvent(self, e): self._hover = True; self.update()
+    def leaveEvent(self, e): self._hover = False; self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()): self._click()
+
+    def paintEvent(self, e):
+        if self._hover:
+            p = QPainter(self); p.setRenderHint(QPainter.Antialiasing); p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 28) if getattr(self, "on_green", False) else tint(10, 22))
+            p.drawRoundedRect(self.rect(), self._r, self._r)
+
+
+class TaskRow(_Clickable):
+    def __init__(self, card, task):
+        super().__init__(lambda: card.win.start(card.co["id"], task["id"]),
+                         lambda g: card.task_menu(task, g), radius=8)
+        self.task = task; h = QHBoxLayout(self); h.setContentsMargins(26, 5, 12, 5)
+        self.name = QLabel(task_label(task)); self.time = QLabel("0:00:00"); self.time.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        f = self.time.font(); f.setPointSize(12); self.time.setFont(f)
+        h.addWidget(self.name, 1); h.addWidget(self.time); self.running = False; self.on_green = False
+
+    def set_state(self, secs, running, on_green):
+        self.running, self.on_green = running, on_green
+        self.time.setText(hms(secs)); fg = "#ffffff" if on_green else ""; muted = "rgba(255,255,255,170)" if on_green else ""
+        dim = secs == 0 and not running
+        for lab, big in ((self.name, False), (self.time, True)):
+            f = lab.font(); f.setBold(running); f.setPointSize(12 if big else 11); lab.setFont(f)
+            col = muted if (dim and not running) else fg
+            lab.setStyleSheet(f"color:{col};" if col else ("color:palette(placeholder-text);" if dim else ""))
+        self.update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.running:  # filled dot marks the task being timed
+            p = QPainter(self); p.setRenderHint(QPainter.Antialiasing); p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#9BE7B0") if self.on_green else QColor(RUN_GREEN))
+            p.drawEllipse(10, self.height() // 2 - 4, 8, 8)
+
+
 class Card(QFrame):
+    """One charge code. Name + big time on top, tasks beneath as plain rows (no grid lines)."""
     def __init__(self, win, co):
-        super().__init__(); self.win, self.co = win, co; self.setFrameShape(QFrame.StyledPanel); self.setObjectName("card")
-        v = QVBoxLayout(self)
-        self.head = QPushButton(); self.head.setFlat(True); self.head.setMinimumHeight(70); self.head.setStyleSheet("text-align:left;padding:6px")
-        self.head.clicked.connect(lambda: self.win.start(co["id"], None))
-        self.head.setContextMenuPolicy(Qt.CustomContextMenu); self.head.customContextMenuRequested.connect(lambda p: self.menu(self.head.mapToGlobal(p)))
+        super().__init__(); self.win, self.co = win, co; self.on = False
+        self.setObjectName("card"); self.setAttribute(Qt.WA_StyledBackground, False)
+        v = QVBoxLayout(self); v.setContentsMargins(8, 8, 8, 6); v.setSpacing(2)
+        self.head = _Clickable(lambda: win.start(co["id"], None), self.menu, radius=12)
+        hl = QHBoxLayout(self.head); hl.setContentsMargins(12, 8, 12, 8); hl.setSpacing(10)
+        left = QVBoxLayout(); left.setSpacing(1)
+        self.name = QLabel(co["name"]); nf = self.name.font(); nf.setPointSize(16); nf.setBold(True); self.name.setFont(nf)
+        sub = " · ".join(x for x in (co.get("client_name"), co.get("code")) if x)
+        self.sub = QLabel(sub); sf = self.sub.font(); sf.setPointSize(10); self.sub.setFont(sf); self.sub.setVisible(bool(sub))
+        left.addWidget(self.name); left.addWidget(self.sub)
+        right = QVBoxLayout(); right.setSpacing(0)
+        self.time = QLabel("0:00:00"); self.time.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        tf = QFont(self.time.font()); tf.setPointSize(26); tf.setBold(True); self.time.setFont(tf)
+        self.rounded = QLabel(""); self.rounded.setAlignment(Qt.AlignRight); rf = self.rounded.font(); rf.setPointSize(10); self.rounded.setFont(rf)
+        right.addWidget(self.time); right.addWidget(self.rounded)
+        self.dot = QLabel("●"); self.dot.setStyleSheet("color:#9BE7B0;font-size:14px;"); self.dot.setVisible(False)
+        hl.addWidget(self.dot); hl.addLayout(left, 1); hl.addLayout(right)
         v.addWidget(self.head)
-        self.tasks = [t for t in co["tasks"] if t["active"]]; self.table = None; self.times = {}
-        if len(self.tasks) > 1:
-            self.table = QTableWidget(len(self.tasks), 2); self.table.horizontalHeader().hide(); self.table.verticalHeader().hide()
-            self.table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.table.setSelectionMode(QAbstractItemView.NoSelection)
-            self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch); self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
-            bf = QFont(self.table.font()); bf.setBold(True)  # wide enough for bold "hhh:mm:ss"
-            self.table.setColumnWidth(1, QFontMetrics(bf).horizontalAdvance("000:00:00") + 28)
-            self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            for i, t in enumerate(self.tasks):
-                self.table.setItem(i, 0, QTableWidgetItem(f'{t["task_code"]}  {t["name"]}')); self.table.setItem(i, 1, QTableWidgetItem("0:00:00"))
-            self.table.setFixedHeight(self.table.verticalHeader().length() + 4)
-            self.table.cellClicked.connect(lambda r, c: self.win.start(co["id"], self.tasks[r]["id"]))
-            self.table.setContextMenuPolicy(Qt.CustomContextMenu)
-            self.table.customContextMenuRequested.connect(lambda p: self.task_menu(p))
-            v.addWidget(self.table)
-        self.plus = QPushButton("+"); self.plus.setToolTip("Add task"); self.plus.setMaximumWidth(48); self.plus.clicked.connect(lambda: self.win.add_task(co["id"])); v.addWidget(self.plus, 0, Qt.AlignLeft)
+        self.tasks = [t for t in co["tasks"] if t["active"]]; self.rows = {}
+        self.multi = len(self.tasks) > 1
+        for t in (self.tasks if self.multi else []):
+            r = TaskRow(self, t); self.rows[t["id"]] = r; v.addWidget(r)
+        self.plus = QPushButton("＋ task"); self.plus.setFlat(True); self.plus.setCursor(Qt.PointingHandCursor)
+        self.plus.setToolTip("Add task"); self.plus.clicked.connect(lambda: win.add_task(co["id"])); v.addWidget(self.plus, 0, Qt.AlignLeft)
+
+    def paintEvent(self, e):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing); p.setPen(Qt.NoPen)
+        p.setBrush(QColor(RUN_GREEN) if self.on else tint(9, 16)); p.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 14, 14)
 
     def menu(self, gpos):
         m = QMenu(self); m.addAction("Edit charge object…", lambda: self.win.edit_co(self.co["id"])); m.addAction("Remove card", lambda: self.win.unpin(self.co["id"])); m.exec(gpos)
 
-    def task_menu(self, pos):
-        r = self.table.rowAt(pos.y())
-        if r < 0: return
-        m = QMenu(self); m.addAction("Edit task…", lambda: self.win.edit_task(self.co["id"], self.tasks[r]["id"])); m.exec(self.table.viewport().mapToGlobal(pos))
+    def task_menu(self, task, gpos):
+        m = QMenu(self); m.addAction("Edit task…", lambda: self.win.edit_task(self.co["id"], task["id"])); m.exec(gpos)
 
     def update_times(self, per_task, running_task, rounded=None):
         total = sum(per_task.get(t["id"], 0) for t in self.co["tasks"])
-        sub = " · ".join(x for x in (self.co.get("client_name"), self.co.get("code")) if x)
-        on = running_task is not None
-        self.head.setText(f'{self.co["name"]}' + (f"   {sub}" if sub else "") + f"\n{hms(total)}" + (f"   ≈ {rounded:.2f} h" if rounded is not None else "") + ("   ● running" if on else ""))
-        f = self.head.font(); f.setPointSize(13); f.setBold(True); self.head.setFont(f)
-        self.setStyleSheet("#card{background:#165B33;border:2px solid #0f4226}" if on else "")  # Christmas green
-        self.head.setStyleSheet("text-align:left;padding:6px;" + ("color:white;" if on else ""))
-        self.plus.setStyleSheet("")
-        if self.table:
-            for i, t in enumerate(self.tasks):
-                self.table.item(i, 1).setText(hms(per_task.get(t["id"], 0)))
-                bold = t["id"] == running_task
-                for c in (0, 1):
-                    ft = self.table.item(i, c).font(); ft.setBold(bold); self.table.item(i, c).setFont(ft)
+        on = self.on = running_task is not None
+        self.head.on_green = on; self.time.setText(hms(total)); self.dot.setVisible(on)
+        fg = "color:#ffffff;" if on else ""; mut = "color:rgba(255,255,255,175);" if on else "color:palette(placeholder-text);"
+        self.name.setStyleSheet(fg); self.sub.setStyleSheet(mut)
+        idle0 = total == 0 and not on
+        self.time.setStyleSheet(fg if (on or not idle0) else "color:palette(placeholder-text);")
+        self.rounded.setText(f"≈ {rounded:.2f} h" if rounded is not None else ""); self.rounded.setVisible(rounded is not None); self.rounded.setStyleSheet(mut)
+        self.plus.setStyleSheet("QPushButton{border:none;padding:2px 10px;%s}" % ("color:rgba(255,255,255,175);" if on else "color:palette(placeholder-text);"))
+        for t in self.tasks:
+            if t["id"] in self.rows:
+                secs = per_task.get(t["id"], 0); run = t["id"] == running_task
+                self.rows[t["id"]].set_state(secs, run, on)
+                # an empty, idle Unallocated bucket is noise: hide it until it has time
+                self.rows[t["id"]].setVisible(not (t["task_code"] == UNALLOCATED and secs == 0 and not run))
+        self.update()
 
 
 class WeekView(QWidget):
@@ -423,13 +496,18 @@ class WeekView(QWidget):
         nav = QHBoxLayout(); v.addLayout(nav)
         for txt, fn in (("◀", lambda: self.shift(-7)), ("This week", self.this_week), ("▶", lambda: self.shift(7))):
             b = QPushButton(txt); b.clicked.connect(fn); nav.addWidget(b)
-        self.range = QLabel(""); f = self.range.font(); f.setBold(True); f.setPointSize(13); self.range.setFont(f)
+        self.range = QLabel(""); f = self.range.font(); f.setBold(True); f.setPointSize(13); self.range.setFont(f); f.setPointSize(16); self.range.setFont(f)
         nav.addSpacing(12); nav.addWidget(self.range); nav.addStretch(1)
         self.note = QLabel(""); nav.addWidget(self.note)
         ex = QPushButton("Export to CSV"); ex.clicked.connect(self.export); nav.addWidget(ex)
         self.t = QTableWidget(0, 9); self.t.setEditTriggers(QAbstractItemView.NoEditTriggers); self.t.setSelectionMode(QAbstractItemView.NoSelection)
         self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); self.t.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.t.horizontalHeader().setSectionResizeMode(8, QHeaderView.ResizeToContents); self.t.verticalHeader().hide(); v.addWidget(self.t, 1)
+        self.t.setShowGrid(False); self.t.setFrameShape(QFrame.NoFrame); self.t.setFocusPolicy(Qt.NoFocus)
+        self.t.horizontalHeader().setHighlightSections(False); self.t.horizontalHeader().setFixedHeight(40)
+        self.t.setStyleSheet("QTableWidget{font-size:14px}QTableWidget::item{padding:8px 10px}"
+                             "QHeaderView::section{border:none;background:transparent;font-weight:bold;font-size:12px;padding:6px 10px;color:palette(placeholder-text)}")
+        v.setContentsMargins(18, 14, 18, 16); v.setSpacing(10)
 
     def shift(self, days): self.anchor += timedelta(days=days); self.refresh()
     def this_week(self): self.anchor = _date.today(); self.refresh()
@@ -440,21 +518,24 @@ class WeekView(QWidget):
     def refresh(self):
         r = self.ct.week_report(self.anchor); self.rep = r; days = [_date.fromisoformat(d) for d in r["days"]]
         self.range.setText(f'{days[0].strftime("%b %d")} – {days[6].strftime("%b %d, %Y")}')
-        self.note.setText("Hours" + (f' · rounding: {r["rounding"]}' if r["rounded"] else ""))
+        self.note.setText("hours" + (f' · {r["rounding"]}' if r["rounded"] else "")); self.note.setStyleSheet("color:palette(placeholder-text);")
         self.t.setRowCount(1 + len(r["rows"]))
         self.t.setHorizontalHeaderLabels(["Charge code", *[d.strftime("%a %m/%d") for d in days], "Total"])
-        bold = QFont(); bold.setBold(True)
+        bold = QFont(); bold.setBold(True); today = _date.today()
         def put(row, col, txt, b=False, right=True, tip=None):
             it = QTableWidgetItem(txt); it.setTextAlignment((Qt.AlignRight if right else Qt.AlignLeft) | Qt.AlignVCenter)
             if b: it.setFont(bold)
+            if txt == "–": it.setForeground(QApplication.palette().placeholderText())
+            if 1 <= col <= 7 and days[col - 1] == today: it.setBackground(tint(10, 20))  # today's column stands out
+            if row == 0: it.setBackground(tint(10, 20))
             if tip: it.setToolTip(tip)
             self.t.setItem(row, col, it)
-        put(0, 0, "Day total", True, False)
-        for i in range(7): put(0, 1 + i, self.cell(r["day_hours"][i]), True)
+        put(0, 0, "All codes", True, False)
+        for i in range(7): put(0, 1 + i, self.cell(r["day_hours"][i]) if r["day_hours"][i] else "–", True)
         put(0, 8, self.cell(r["total_hours"]), True)
         for i, row in enumerate(r["rows"], 1):
             sub = " · ".join(x for x in (row["client_name"], row["code"]) if x)
-            put(i, 0, row["name"] + (f"\n{sub}" if sub else ""), False, False)
+            put(i, 0, row["name"] + (f"\n{sub}" if sub else ""), True, False)
             for d in range(7): put(i, 1 + d, self.cell(row["hours"][d]) if row["seconds"][d] else "–")
             put(i, 8, self.cell(row["total_hours"]), True)
         self.t.resizeRowsToContents()
@@ -482,20 +563,27 @@ class MainWindow(QMainWindow):
         for key, label in (("timer", "Timer"), ("week", "Week")):
             a = views.addAction(label); a.setCheckable(True); a.triggered.connect(lambda _=False, k=key: self.set_view(k)); self.view_actions[key] = a
         m.addSeparator(); m.addAction("Settings…", self.settings_dialog); self.menu_btn.setMenu(m)
-        self.day = QLabel("0:00:00"); self.day.setAlignment(Qt.AlignCenter); self.day.setFont(QFont("monospace", 30, QFont.Bold))
+        self.day = QLabel("0:00:00"); self.day.setAlignment(Qt.AlignCenter); df = QFont(self.day.font()); df.setPointSize(38); df.setBold(True); self.day.setFont(df)
         self.day.setToolTip("Total time today")
+        self.day_cap = QLabel("TODAY"); self.day_cap.setAlignment(Qt.AlignCenter); cf = self.day_cap.font(); cf.setPointSize(9); cf.setLetterSpacing(QFont.AbsoluteSpacing, 2); self.day_cap.setFont(cf)
+        self.day_cap.setStyleSheet("color:palette(placeholder-text);")
         plus = self.plus_btn = QToolButton(); plus.setText("＋"); plus.setToolTip("Quick Add"); plus.clicked.connect(self.quick_add)
-        pf = plus.font(); pf.setPointSize(20); plus.setFont(pf)
-        self.day_r = QLabel(""); self.day_r.setAlignment(Qt.AlignCenter)
-        mid = QVBoxLayout(); mid.setSpacing(0); mid.addWidget(self.day); mid.addWidget(self.day_r)
-        top.addWidget(self.menu_btn); top.addLayout(mid, 1); top.addWidget(plus)
-        self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True)
+        plus.setCursor(Qt.PointingHandCursor); plus.setFixedSize(48, 48)
+        plus.setStyleSheet("QToolButton{background:palette(highlight);color:white;border:none;border-radius:24px;font-size:26px}QToolButton:hover{background:palette(link)}")
+        self.day_r = QLabel(""); self.day_r.setAlignment(Qt.AlignCenter); self.day_r.setStyleSheet("color:palette(placeholder-text);")
+        mid = QVBoxLayout(); mid.setSpacing(0); mid.addWidget(self.day_cap); mid.addWidget(self.day); mid.addWidget(self.day_r)
+        self.menu_btn.setAutoRaise(True); self.menu_btn.setFixedSize(48, 48)
+        top.addWidget(self.menu_btn, 0, Qt.AlignTop); top.addLayout(mid, 1); top.addWidget(plus, 0, Qt.AlignTop)
+        v.setContentsMargins(18, 14, 18, 16); v.setSpacing(10)
+        self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QFrame.NoFrame)
         self.week = WeekView(self); self.stack = QStackedWidget(); self.stack.addWidget(self.scroll); self.stack.addWidget(self.week); v.addWidget(self.stack, 1)
-        self.holder = QWidget(); self.grid = QGridLayout(self.holder); self.grid.setAlignment(Qt.AlignTop); self.scroll.setWidget(self.holder)
-        self.empty = QLabel("No cards yet. Press ＋ (top right) to add a charge object."); self.empty.setAlignment(Qt.AlignCenter)
+        self.holder = QWidget(); self.grid = QGridLayout(self.holder); self.grid.setAlignment(Qt.AlignTop); self.grid.setSpacing(14); self.grid.setContentsMargins(0, 4, 0, 4); self.scroll.setWidget(self.holder)
+        self.empty = QLabel("Tap ＋ to add your first charge code"); self.empty.setAlignment(Qt.AlignCenter)
+        ef = self.empty.font(); ef.setPointSize(15); self.empty.setFont(ef); self.empty.setStyleSheet("color:palette(placeholder-text);padding:60px")
         self.bot_w = QWidget(); bot = QHBoxLayout(self.bot_w); bot.setContentsMargins(0, 0, 0, 0); v.addWidget(self.bot_w)
-        self.stop_btn = QPushButton("■  Stop"); self.stop_btn.setMinimumSize(120, 48)
-        self.stop_btn.setStyleSheet("QPushButton{background:#d33;color:white;font-weight:bold;border-radius:6px}QPushButton:disabled{background:#c9a0a0}")
+        self.stop_btn = QPushButton("■   Stop"); self.stop_btn.setMinimumSize(150, 54); self.stop_btn.setCursor(Qt.PointingHandCursor)
+        self.stop_btn.setStyleSheet("QPushButton{background:#d33;color:white;font-weight:bold;font-size:17px;border:none;border-radius:27px}"
+                                    "QPushButton:hover{background:#e64545}QPushButton:disabled{background:rgba(214,51,51,70);color:rgba(255,255,255,150)}")
         self.stop_btn.clicked.connect(self.stop); bot.addWidget(self.stop_btn); bot.addStretch(1)
         QShortcut(QKeySequence("Escape"), self, activated=self.stop)
         self.timer = QTimer(self); self.timer.timeout.connect(self.tick); self.timer.start(1000)
@@ -516,7 +604,7 @@ class MainWindow(QMainWindow):
     def set_view(self, name):
         self.view = name; self.view_actions["timer"].setChecked(name == "timer"); self.view_actions["week"].setChecked(name == "week")
         timer_view = name == "timer"
-        for w in (self.day, self.plus_btn, self.bot_w): w.setVisible(timer_view)  # day_r follows rounding in tick()
+        for w in (self.day, self.day_cap, self.plus_btn, self.bot_w): w.setVisible(timer_view)  # day_r follows rounding in tick()
         self.stack.setCurrentIndex(0 if timer_view else 1)
         if not timer_view: self.week.refresh()
         self.tick()
