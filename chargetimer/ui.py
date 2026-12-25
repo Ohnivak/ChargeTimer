@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
 from PySide6.QtGui import QFontMetrics, QPixmap, QPainter, QColor, QIcon
 import json
 from datetime import date as _date
+from . import festive
 from .db import ChargeTimer, ValidationError, fmt, parse, UNALLOCATED, SETTING_CHOICES, round_hours, format_hours
 
 
@@ -108,19 +109,47 @@ def dots_icon():
     p.end(); return QIcon(pm)
 
 
-LIGHT = {"Window": "#ffffff", "WindowText": "#000000", "Base": "#ffffff", "AlternateBase": "#f5f5f5", "Text": "#000000",
-         "Button": "#f0f0f0", "ButtonText": "#000000", "ToolTipBase": "#ffffff", "ToolTipText": "#000000",
-         "Highlight": "#2a78c8", "HighlightedText": "#ffffff", "PlaceholderText": "#6b6b6b", "Link": "#0b57d0", "Disabled": "#9a9a9a"}
-DARK = {"Window": "#262a30", "WindowText": "#e8eaed", "Base": "#1b1e23", "AlternateBase": "#262a30", "Text": "#e8eaed",
-        "Button": "#333840", "ButtonText": "#e8eaed", "ToolTipBase": "#333840", "ToolTipText": "#e8eaed",
-        "Highlight": "#3b82c4", "HighlightedText": "#ffffff", "PlaceholderText": "#8b929c", "Link": "#6cb0f0", "Disabled": "#7a818b"}
+def _pal(window, text, base, alt, button, highlight, placeholder, link, disabled, run, dot):
+    return {"Window": window, "WindowText": text, "Base": base, "AlternateBase": alt, "Text": text, "Button": button,
+            "ButtonText": text, "ToolTipBase": button, "ToolTipText": text, "Highlight": highlight, "HighlightedText": "#ffffff",
+            "PlaceholderText": placeholder, "Link": link, "Disabled": disabled, "run": run, "dot": dot}
+
+
+# "run" = fill of the card being timed (white text on top), "dot" = its running marker
+THEMES = {
+    "light":    _pal("#ffffff", "#000000", "#ffffff", "#f5f5f5", "#f0f0f0", "#2a78c8", "#6b6b6b", "#0b57d0", "#9a9a9a", "#165B33", "#9BE7B0"),
+    "dark":     _pal("#262a30", "#e8eaed", "#1b1e23", "#262a30", "#333840", "#3b82c4", "#8b929c", "#6cb0f0", "#7a818b", "#165B33", "#9BE7B0"),
+    "ocean":    _pal("#eaf4fa", "#0b2a3c", "#ffffff", "#dfeef7", "#d6e8f3", "#0e7490", "#55768a", "#0369a1", "#8fa8b7", "#0b5f7a", "#a5f3fc"),
+    "midnight": _pal("#14172b", "#e6e8ff", "#0e1020", "#1a1e38", "#232845", "#5b63e6", "#8a8fb5", "#a5b4fc", "#6a6f93", "#4338ca", "#c7d2fe"),
+    "sunset":   _pal("#fff4e8", "#3a2418", "#fffdf9", "#fdeedd", "#f9e0c6", "#c2410c", "#8a6a55", "#b45309", "#b9a090", "#b3400d", "#fed7aa"),
+    "festive":  _pal("#12261d", "#f6f1e7", "#0d1c15", "#183226", "#21402f", "#c62828", "#a3bcae", "#ffb4a8", "#7f9a8a", "#b71c1c", "#ffd9a0"),
+}
+THEME_LABELS = {"light": "Light", "dark": "Dark", "ocean": "Ocean", "midnight": "Midnight", "sunset": "Sunset"}
+_CURRENT = ["light"]
+
+
+def festive_season(d=None):
+    """Which holiday the Festive theme shows. [ASSUMPTION] Only Christmas is drawn so far; every date maps to it."""
+    return "christmas"
+
+
+FESTIVE_LABELS = {"christmas": "Festive (Christmas)"}
+
+
+def theme_label(key):
+    return FESTIVE_LABELS[festive_season()] if key == "festive" else THEME_LABELS[key]
+
+
+def theme_run(): return THEMES[_CURRENT[0]]["run"]
+def theme_dot(): return THEMES[_CURRENT[0]]["dot"]
+def is_festive(): return _CURRENT[0] == "festive"
 
 
 def apply_theme(app, name):
-    """Fusion style + explicit palette so both themes look identical on Windows and Linux.
-    Light = white background, black text. Dark = dark gray, light text."""
+    """Fusion style + explicit palette so every theme looks identical on Windows and Linux."""
     from PySide6.QtGui import QPalette
-    app.setStyle("Fusion"); cols = DARK if name == "dark" else LIGHT; p = QPalette()
+    _CURRENT[0] = name if name in THEMES else "light"
+    app.setStyle("Fusion"); cols = THEMES[_CURRENT[0]]; p = QPalette()
     for role in ("Window", "WindowText", "Base", "AlternateBase", "Text", "Button", "ButtonText", "ToolTipBase",
                  "ToolTipText", "Highlight", "HighlightedText", "PlaceholderText", "Link"):
         p.setColor(getattr(QPalette, role), QColor(cols[role]))
@@ -138,7 +167,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent); self.ct = ct; self.setWindowTitle("Settings"); v = QVBoxLayout(self)
         cur = ct.get_settings()
         f = QFormLayout(); f.setVerticalSpacing(10)
-        self.theme = QComboBox(); self.theme.addItem("Light", "light"); self.theme.addItem("Dark", "dark")
+        self.theme = QComboBox(); [self.theme.addItem(theme_label(k), k) for k in SETTING_CHOICES["theme"]]
         self.theme.setCurrentIndex(self.theme.findData(cur["theme"])); f.addRow("Color theme", self.theme)
         self.week = QComboBox(); [self.week.addItem(k.capitalize(), k) for k in SETTING_CHOICES["week_start"]]
         self.week.setCurrentIndex(self.week.findData(cur["week_start"])); f.addRow("Work week begins on", self.week)
@@ -378,9 +407,6 @@ def tint(alpha_on_white, alpha_on_dark=None):
     return QColor(255, 255, 255, alpha_on_dark if alpha_on_dark is not None else 14) if is_dark() else QColor(0, 0, 0, alpha_on_white)
 
 
-RUN_GREEN = "#165B33"
-
-
 def task_label(t):
     return t["name"]  # the 4-digit task code is bookkeeping, not something to read at a glance
 
@@ -428,7 +454,7 @@ class TaskRow(_Clickable):
         super().paintEvent(e)
         if self.running:  # filled dot marks the task being timed
             p = QPainter(self); p.setRenderHint(QPainter.Antialiasing); p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#9BE7B0") if self.on_green else QColor(RUN_GREEN))
+            p.setBrush(QColor(theme_dot()) if self.on_green else QColor(theme_run()))
             p.drawEllipse(10, self.height() // 2 - 4, 8, 8)
 
 
@@ -450,7 +476,7 @@ class Card(QFrame):
         tf = QFont(self.time.font()); tf.setPointSize(26); tf.setBold(True); self.time.setFont(tf)
         self.rounded = QLabel(""); self.rounded.setAlignment(Qt.AlignRight); rf = self.rounded.font(); rf.setPointSize(10); self.rounded.setFont(rf)
         right.addWidget(self.time); right.addWidget(self.rounded)
-        self.dot = QLabel("●"); self.dot.setStyleSheet("color:#9BE7B0;font-size:14px;"); self.dot.setVisible(False)
+        self.dot = QLabel("●"); self.dot.setStyleSheet(f"color:{theme_dot()};font-size:14px;"); self.dot.setVisible(False)
         hl.addWidget(self.dot); hl.addLayout(left, 1); hl.addLayout(right)
         v.addWidget(self.head)
         self.tasks = [t for t in co["tasks"] if t["active"]]; self.rows = {}
@@ -462,7 +488,7 @@ class Card(QFrame):
 
     def paintEvent(self, e):
         p = QPainter(self); p.setRenderHint(QPainter.Antialiasing); p.setPen(Qt.NoPen)
-        p.setBrush(QColor(RUN_GREEN) if self.on else tint(9, 16)); p.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 14, 14)
+        p.setBrush(QColor(theme_run()) if self.on else tint(9, 16)); p.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 14, 14)
 
     def menu(self, gpos):
         m = QMenu(self); m.addAction("Edit charge object…", lambda: self.win.edit_co(self.co["id"])); m.addAction("Remove card", lambda: self.win.unpin(self.co["id"])); m.exec(gpos)
@@ -507,7 +533,7 @@ class WeekView(QWidget):
         self.t.horizontalHeader().setHighlightSections(False); self.t.horizontalHeader().setFixedHeight(40)
         self.t.setStyleSheet("QTableWidget{font-size:14px}QTableWidget::item{padding:8px 10px}"
                              "QHeaderView::section{border:none;background:transparent;font-weight:bold;font-size:12px;padding:6px 10px;color:palette(placeholder-text)}")
-        v.setContentsMargins(18, 14, 18, 16); v.setSpacing(10)
+        v.setSpacing(10)
 
     def shift(self, days): self.anchor += timedelta(days=days); self.refresh()
     def this_week(self): self.anchor = _date.today(); self.refresh()
@@ -550,10 +576,21 @@ class WeekView(QWidget):
         QMessageBox.information(self, "ChargeTimer", f"Saved {path}")
 
 
+class DecorRoot(QWidget):
+    """Central widget; paints the Festive theme's lights and snow behind the normal controls."""
+    def __init__(self):
+        super().__init__(); self.phase = 0; self.show_scene = True
+
+    def paintEvent(self, e):
+        if not is_festive(): return
+        p = QPainter(self); festive.draw_lights(p, self.width(), self.phase)
+        if self.show_scene: festive.draw_scene(p, self.width(), self.height())
+
+
 class MainWindow(QMainWindow):
     def __init__(self, ct):
         super().__init__(); self.ct = ct; self.cards = []; self.setWindowTitle("ChargeTimer"); self.resize(900, 720)
-        root = QWidget(); self.setCentralWidget(root); v = QVBoxLayout(root)
+        root = self.root = DecorRoot(); self.setCentralWidget(root); v = self.vbox = QVBoxLayout(root)
         top = QHBoxLayout(); v.addLayout(top)
         self.menu_btn = QToolButton(); self.menu_btn.setIcon(dots_icon()); self.menu_btn.setIconSize(self.menu_btn.iconSize() * 1.6); self.menu_btn.setStyleSheet("QToolButton::menu-indicator{image:none}")
         self.menu_btn.setPopupMode(QToolButton.InstantPopup); self.menu_btn.setToolTip("Menu")
@@ -574,7 +611,7 @@ class MainWindow(QMainWindow):
         mid = QVBoxLayout(); mid.setSpacing(0); mid.addWidget(self.day_cap); mid.addWidget(self.day); mid.addWidget(self.day_r)
         self.menu_btn.setAutoRaise(True); self.menu_btn.setFixedSize(48, 48)
         top.addWidget(self.menu_btn, 0, Qt.AlignTop); top.addLayout(mid, 1); top.addWidget(plus, 0, Qt.AlignTop)
-        v.setContentsMargins(18, 14, 18, 16); v.setSpacing(10)
+        v.setSpacing(10)
         self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QFrame.NoFrame)
         self.week = WeekView(self); self.stack = QStackedWidget(); self.stack.addWidget(self.scroll); self.stack.addWidget(self.week); v.addWidget(self.stack, 1)
         self.holder = QWidget(); self.grid = QGridLayout(self.holder); self.grid.setAlignment(Qt.AlignTop); self.grid.setSpacing(14); self.grid.setContentsMargins(0, 4, 0, 4); self.scroll.setWidget(self.holder)
@@ -587,7 +624,18 @@ class MainWindow(QMainWindow):
         self.stop_btn.clicked.connect(self.stop); bot.addWidget(self.stop_btn); bot.addStretch(1)
         QShortcut(QKeySequence("Escape"), self, activated=self.stop)
         self.timer = QTimer(self); self.timer.timeout.connect(self.tick); self.timer.start(1000)
-        self.view = "timer"; self.rebuild(); self.set_view("timer")
+        self.twinkle = QTimer(self); self.twinkle.timeout.connect(self.twinkle_step)
+        self.view = "timer"; self.apply_decor(); self.rebuild(); self.set_view("timer")
+
+    def apply_decor(self):
+        """Festive theme: reserve room for the lights up top and the snow below, and start the twinkle."""
+        f = is_festive(); self.vbox.setContentsMargins(18, 14 + (festive.LIGHTS_H - 8 if f else 0), 18, 16 + (10 if f else 0))
+        if f: self.twinkle.start(900)
+        else: self.twinkle.stop()
+        self.root.update()
+
+    def twinkle_step(self):
+        self.root.phase ^= 1; self.root.update(0, 0, self.root.width(), festive.LIGHTS_H + 6)
 
     def error(self, e): QMessageBox.warning(self, "ChargeTimer", str(e))
 
@@ -605,7 +653,7 @@ class MainWindow(QMainWindow):
         self.view = name; self.view_actions["timer"].setChecked(name == "timer"); self.view_actions["week"].setChecked(name == "week")
         timer_view = name == "timer"
         for w in (self.day, self.day_cap, self.plus_btn, self.bot_w): w.setVisible(timer_view)  # day_r follows rounding in tick()
-        self.stack.setCurrentIndex(0 if timer_view else 1)
+        self.stack.setCurrentIndex(0 if timer_view else 1); self.root.show_scene = timer_view; self.root.update()
         if not timer_view: self.week.refresh()
         self.tick()
 
@@ -644,7 +692,7 @@ class MainWindow(QMainWindow):
         d = SettingsDialog(self, self.ct)
         if d.exec():
             d.save(); apply_theme(QApplication.instance(), self.ct.get_settings()["theme"])
-            self.menu_btn.setIcon(dots_icon()); self.menu_btn.setStyleSheet(""); self.menu_btn.setStyleSheet("QToolButton::menu-indicator{image:none}")  # re-polish for new palette
+            self.apply_decor(); self.menu_btn.setIcon(dots_icon()); self.menu_btn.setStyleSheet(""); self.menu_btn.setStyleSheet("QToolButton::menu-indicator{image:none}")  # re-polish for new palette
             self.rebuild()
 
     def manage_clients(self):

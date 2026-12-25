@@ -70,7 +70,7 @@ class ValidationError(ValueError):
 
 # ---- settings & rounding
 SETTING_CHOICES = {
-    "theme": ("light", "dark"),
+    "theme": ("light", "dark", "ocean", "midnight", "sunset", "festive"),
     "rounding_mode": ("standard", "ceiling", "floor"),
     # increment in hours: "0" = no rounding (exact)  [ASSUMPTION: default is off]
     "rounding_increment": ("0", "1", "0.5", "0.25", "0.1"),

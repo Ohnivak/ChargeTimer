@@ -154,7 +154,8 @@ class T3(unittest.TestCase):
         self.assertEqual(ct.get_settings(), {"theme": "light", "rounding_mode": "standard", "rounding_increment": "0", "week_start": "monday"})
         ct.set_setting("theme", "dark"); ct.set_setting("rounding_mode", "ceiling"); ct.set_setting("rounding_increment", "0.25")
         self.assertEqual(ct.rounded_hours(60), 0.25); self.assertEqual(ct.get_settings()["theme"], "dark")
-        for bad in (("theme", "blue"), ("rounding_increment", "0.3"), ("nope", "x")):
+        for t in ("ocean", "midnight", "sunset", "festive"): ct.set_setting("theme", t); self.assertEqual(ct.get_settings()["theme"], t)
+        for bad in (("theme", "neon"), ("rounding_increment", "0.3"), ("nope", "x")):
             with self.assertRaises(ValidationError): ct.set_setting(*bad)
 
 
