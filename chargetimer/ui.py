@@ -595,6 +595,7 @@ class MainWindow(QMainWindow):
         self.menu_btn = QToolButton(); self.menu_btn.setIcon(dots_icon()); self.menu_btn.setIconSize(self.menu_btn.iconSize() * 1.6); self.menu_btn.setStyleSheet("QToolButton::menu-indicator{image:none}")
         self.menu_btn.setPopupMode(QToolButton.InstantPopup); self.menu_btn.setToolTip("Menu")
         m = QMenu(self); m.addAction("Manage charge objects…", self.manage); m.addAction("Manage client objects…", self.manage_clients); m.addAction("Manual mode…", self.manual)
+        m.addAction("Compact widget", self.show_widget)
         views = m.addMenu("Views")  # submenu opens on hover
         self.view_actions = {}
         for key, label in (("timer", "Timer"), ("week", "Week")):
@@ -697,6 +698,11 @@ class MainWindow(QMainWindow):
 
     def manage_clients(self):
         ManageClientsDialog(self, self.ct).exec(); self.rebuild()
+
+    def show_widget(self):
+        from .widget import WidgetWindow
+        if getattr(self, "_widget", None) is None: self._widget = WidgetWindow(self)
+        self._widget.reload(); self.hide(); self._widget.show(); self._widget.raise_()
 
     def manual(self):
         ManualDialog(self, self.ct).exec(); self.tick()
